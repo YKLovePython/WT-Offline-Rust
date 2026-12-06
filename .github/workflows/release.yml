@@ -59,7 +59,7 @@ jobs:
           tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" wtools
 
       - name: Upload to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: ${{ matrix.archive }}
           generate_release_notes: true
