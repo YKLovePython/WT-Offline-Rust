@@ -20,16 +20,16 @@ plus `wtools`, a command-line toolkit for War Thunder's offline data files.
 | `wt-vromfs` | `packages/vromfs` | ✅ container (zstd + XOR + MD5), image tables (SHA-1), read/write |
 | `wt-jsonc` | `packages/jsonc` | ✅ JSON with comments |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ parsing, signature/string-ref locating, plan and write |
-| `wt-patcher` | `packages/patcher` | ✅ address rewriting, pack edits, hard-link copies; GUI patches pending |
+| `wt-patcher` | `packages/patcher` | ✅ address rewriting, GUI script patches, pack edits, hard-link copies |
 | `wtools` | new CLI | ✅ list, extract, patch packs; BLK text; GUIDs; offline copy |
 | `wt-server` | `apps/server` | ⏳ not started, see [roadmap](docs/ROADMAP.md) |
 | `wt-launcher` | `apps/launcher` | ⏳ planned as a Tauri app instead of Electron |
 | `wto-net` | `native/wto-net` | ⏳ not started (C hook DLL, low priority) |
 
 **This does not start an offline match yet.** It can build a game copy pointed at a local
-server, but the server, GUI script patches, and the network hook are still on the
-[roadmap](docs/ROADMAP.md). The repository ships no patch definitions or game files; point
-`--patches` at your own patch set when you have one.
+server, but the server and the network hook are still on the [roadmap](docs/ROADMAP.md).
+The repository ships no patch definitions or game files; point `--patches` at your own
+patch set when you have one.
 
 ## Install
 
@@ -94,7 +94,8 @@ wtools patch-check "C:\Program Files (x86)\Steam\steamapps\common\War Thunder"
 wtools patch-apply "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
   "D:\WT-Offline" --port 47115
 
-# With your own patch set (a folder containing exe/), also patch aces.exe
+# With your own patch set (a folder containing exe/ and gui/), also patch aces.exe
+# and the GUI scripts
 wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches
 
 # Only make a hard-link copy, change nothing; use --copy across volumes
@@ -133,6 +134,8 @@ The repository contains no game files. To test the parsers on your own install:
 
 ```powershell
 $env:WT_GAME_DIR = "C:\Program Files (x86)\Steam\steamapps\common\War Thunder"
+# Optional: your own patch set (with exe/ or gui/) to check it against this build
+$env:WT_PATCH_DIR = "D:\wto-patches"
 cargo test --workspace
 ```
 
@@ -140,8 +143,10 @@ With the variable set, `crates/wtools/tests/real_data.rs` extracts `char.vromfs.
 reads `config/network.blk` through the shared name map, re-encodes it as a self-contained
 BLK, reads it back, and compares every file after repacking a pack.
 `crates/wt-patcher/tests/real_data.rs` additionally rewrites the real `char` and `aces`
-packs and confirms a second rewrite changes no address. Without it the tests skip, so CI
-needs no game files.
+packs and confirms a second rewrite changes no address. With `WT_PATCH_DIR` it also
+applies the GUI patches to the real `gui.vromfs.bin` and checks that only the scripts an
+applied patch targets change. Without the variables the tests skip, so CI needs no game
+files.
 
 ## Performance expectations
 

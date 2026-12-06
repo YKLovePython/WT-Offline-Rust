@@ -19,15 +19,15 @@
 | `wt-vromfs` | `packages/vromfs` | ✅ 容器、zstd + XOR、镜像文件表、读写 |
 | `wt-jsonc` | `packages/jsonc` | ✅ 带注释 JSON |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ 解析、特征码/字符串引用定位、补丁计划与写入 |
-| `wt-patcher` | `packages/patcher` | ✅ 服务器地址重写、改包、硬链接副本；GUI 脚本补丁待做 |
+| `wt-patcher` | `packages/patcher` | ✅ 服务器地址重写、GUI 脚本补丁、改包、硬链接副本 |
 | `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID、离线副本 |
 | `wt-server` | `apps/server` | ⏳ 未开始（见 [路线图](docs/ROADMAP.md)） |
 | `wt-launcher` | `apps/launcher` | ⏳ 未开始（计划用 Tauri 替代 Electron） |
 | `wto-net` | `native/wto-net` | ⏳ 未开始（C 的 Hook DLL，优先级低） |
 
 **目前还不能直接启动离线对战。** 这一版已经能生成“指向本地服务器”的离线副本，但本地
-服务器、GUI 脚本补丁和网络 Hook 仍按 [路线图](docs/ROADMAP.md) 分阶段迁移。仓库不包含
-任何补丁定义或游戏文件；需要时用 `--patches` 指向你自己的补丁集。
+服务器和网络 Hook 仍按 [路线图](docs/ROADMAP.md) 分阶段迁移。仓库不包含任何补丁定义或
+游戏文件；需要时用 `--patches` 指向你自己的补丁集。
 
 ## 安装
 
@@ -86,11 +86,11 @@ wtools guid wto_pack_mig_15
 wtools patch-check "C:\Program Files (x86)\Steam\steamapps\common\War Thunder"
 
 # 建离线副本并重写 char.vromfs.bin / aces.vromfs.bin 里的服务器地址。
-# 默认用硬链接，不再复制 95 GB；重新生成的 2 个包和（可选的）aces.exe 会断开链接单独写。
+# 默认用硬链接，不再复制 95 GB；重新生成的包和（可选的）aces.exe 会断开链接单独写。
 wtools patch-apply "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
   "D:\WT-Offline" --port 47115
 
-# 有自己的补丁集时（目录下应有 exe/），同时给 aces.exe 打签名补丁
+# 有自己的补丁集时（目录下应有 exe/ 和 gui/），同时给 aces.exe 和 GUI 脚本打补丁
 wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches
 
 # 只建硬链接副本，不修改任何包；跨盘或想完全独立时加 --copy
@@ -128,13 +128,16 @@ CI 会在 Ubuntu / Windows / macOS 上跑格式检查、Clippy、测试和 relea
 
 ```powershell
 $env:WT_GAME_DIR = "C:\Program Files (x86)\Steam\steamapps\common\War Thunder"
+# 可选：自己的补丁集（含 exe/ 或 gui/），用来验证补丁能否套用到当前游戏版本
+$env:WT_PATCH_DIR = "D:\wto-patches"
 cargo test --workspace
 ```
 
 设了变量时，`crates/wtools/tests/real_data.rs` 会解包 `char.vromfs.bin`、用 `nm`
 读 `config/network.blk`、把它重编码成自包含 BLK 再读回，并把整个包改包后逐字节比对；
 `crates/wt-patcher/tests/real_data.rs` 还会重写真实的 `char` / `aces` 包并确认第二次
-重写不再改动地址。没设变量就自动跳过，CI 不需要游戏。
+重写不再改动地址。再设 `WT_PATCH_DIR` 时，还会把 GUI 补丁套到真实的 `gui.vromfs.bin`
+上，确认只有被补丁定位的脚本发生变化。没设变量就自动跳过，CI 不需要游戏。
 
 ## 目录结构
 

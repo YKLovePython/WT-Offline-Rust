@@ -13,8 +13,8 @@ use wt_blk::{
 use wt_exepatch::{describe_plan, load_patches, plan_patches, PeImage};
 use wt_patcher::{
     assert_writable_copy, blocking_failures, build_game_copy, copy_game, executable_version,
-    inspect_network, local_endpoint, read_stock_game_files, write_game_copy, CopyMethod,
-    GameCopyInputs, CHAR_PACK, EXECUTABLE, MAIN_PACK,
+    inspect_network, local_endpoint, read_stock_game_files, rebuild_gui_pack, write_game_copy,
+    CopyMethod, GameCopyInputs, CHAR_PACK, EXECUTABLE, GUI_PACK, MAIN_PACK,
 };
 use wt_vromfs::{put_file, read_archive, write_archive};
 
@@ -127,12 +127,13 @@ enum Command {
         /// Local server port used in the preview.
         #[arg(long, default_value_t = 47115)]
         port: u16,
-        /// Patch set root: the folder that contains exe/.
+        /// Patch set root: the folder that contains exe/ and gui/.
         #[arg(long)]
         patches: Option<PathBuf>,
     },
 
-    /// Build an offline game copy: rewrite server addresses and, with a patch set, aces.exe.
+    /// Build an offline game copy: rewrite server addresses and, with a patch set, aces.exe and
+    /// the GUI scripts.
     PatchApply {
         /// The stock War Thunder folder.
         stock: PathBuf,
@@ -141,7 +142,7 @@ enum Command {
         /// Local server port written into the data packs.
         #[arg(long, default_value_t = 47115)]
         port: u16,
-        /// Patch set root: the folder that contains exe/.
+        /// Patch set root: the folder that contains exe/ and gui/.
         #[arg(long)]
         patches: Option<PathBuf>,
         /// Copy every byte instead of hard-linking unchanged files.
@@ -311,10 +312,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             if let Some(patches) = patches {
-                let root = exe_patch_root(&patches)?;
-                let image = PeImage::new(&executable)?;
-                let plan = plan_patches(&image, &load_patches(&root)?)?;
-                print!("{}", describe_plan(&plan));
+                let mut any = false;
+                if let Some(root) = patch_root(&patches, "exe")? {
+                    any = true;
+                    let image = PeImage::new(&executable)?;
+                    let plan = plan_patches(&image, &load_patches(&root)?)?;
+                    println!("{}", describe_plan(&plan));
+                }
+                if let Some(root) = patch_root(&patches, "gui")? {
+                    any = true;
+                    let gui_pack = fs::read(stock.join(GUI_PACK))?;
+                    let gui = rebuild_gui_pack(&gui_pack, &endpoint, &root)?;
+                    println!(
+                        "gui.vromfs.bin: {} patch(es) ready, {} unavailable",
+                        gui.applied.len(),
+                        gui.failures.len()
+                    );
+                    for applied in &gui.applied {
+                        println!(
+                            "  ready   {} (variant {})",
+                            applied.patch_id, applied.variant
+                        );
+                    }
+                    for failure in &gui.failures {
+                        println!("  FAILED  {}: {}", failure.patch_id, failure.reason);
+                    }
+                }
+                if !any {
+                    return Err(format!(
+                        "the patch set has neither exe/ nor gui/: {}",
+                        patches.display()
+                    )
+                    .into());
+                }
             }
         }
 
@@ -331,26 +361,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_writable_copy(&stock, &out, steam_library_confirmed)?;
 
             let exe_patches = match &patches {
-                Some(root) => Some(exe_patch_root(root)?),
+                Some(root) => patch_root(root, "exe")?,
                 None => None,
             };
+            let gui_patches = match &patches {
+                Some(root) => patch_root(root, "gui")?,
+                None => None,
+            };
+            if let Some(root) = &patches {
+                if exe_patches.is_none() && gui_patches.is_none() {
+                    return Err(format!(
+                        "the patch set has neither exe/ nor gui/: {}",
+                        root.display()
+                    )
+                    .into());
+                }
+            }
             let build = build_game_copy(GameCopyInputs {
                 stock: read_stock_game_files(&stock)?,
                 endpoint,
                 exe_patches: exe_patches.as_deref(),
+                gui_patches: gui_patches.as_deref(),
                 local_registration,
             })?;
 
+            let mut blocking = Vec::new();
             if let Some(plan) = &build.exe_plan {
-                let blocking = blocking_failures(&plan.failures);
-                if !blocking.is_empty() {
-                    let mut message =
-                        String::from("essential patches are unavailable, so nothing was written:");
-                    for failure in &blocking {
-                        message.push_str(&format!("\n  {}: {}", failure.patch_id, failure.reason));
-                    }
-                    return Err(message.into());
+                blocking.extend(blocking_failures(&plan.failures));
+            }
+            if let Some(gui) = &build.gui {
+                blocking.extend(blocking_failures(&gui.failures));
+            }
+            if !blocking.is_empty() {
+                let mut message =
+                    String::from("essential patches are unavailable, so nothing was written:");
+                for failure in &blocking {
+                    message.push_str(&format!("\n  {}: {}", failure.patch_id, failure.reason));
                 }
+                return Err(message.into());
             }
 
             let method = if copy {
@@ -393,12 +441,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(description) => println!("executable:\n{description}"),
                 None => println!("executable: unchanged (no --patches)"),
             }
+            match &build.gui {
+                Some(gui) => {
+                    println!(
+                        "gui patches: {} applied, {} unavailable",
+                        gui.applied.len(),
+                        gui.failures.len()
+                    );
+                    for applied in &gui.applied {
+                        println!(
+                            "  applied {} (variant {})",
+                            applied.patch_id, applied.variant
+                        );
+                    }
+                    for failure in &gui.failures {
+                        println!("  skipped {}: {}", failure.patch_id, failure.reason);
+                    }
+                }
+                None => println!("gui.vromfs.bin: unchanged (no --patches)"),
+            }
             for path in &written {
                 println!("wrote {}", path.display());
             }
             println!(
-                "offline copy ready: {} (main pack {}, executable {})",
+                "offline copy ready: {} (char pack {}, main pack {}, executable {})",
                 out.display(),
+                CHAR_PACK,
                 MAIN_PACK,
                 EXECUTABLE
             );
@@ -425,12 +493,9 @@ fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0 * 1024.0)
 }
 
-fn exe_patch_root(patches: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let root = patches.join("exe");
-    if !root.is_dir() {
-        return Err(format!("the patch set has no exe folder: {}", root.display()).into());
-    }
-    Ok(root)
+fn patch_root(patches: &Path, name: &str) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
+    let root = patches.join(name);
+    Ok(root.is_dir().then_some(root))
 }
 
 /// Join an archive path under `base`, rejecting absolute paths, `..`, and backslashes so a

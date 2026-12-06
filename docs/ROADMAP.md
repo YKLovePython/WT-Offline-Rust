@@ -16,7 +16,7 @@ TypeScript format packages. This port replaces them one layer at a time, bottom-
 Port `packages/patcher`, `packages/exepatch` and `packages/vromfs` usage:
 
 - [x] address rewriting in `config/network.blk` and `config/settings.blk`
-- [ ] GUI script patches
+- [x] GUI script patches
 - [x] PE image parsing and signature-based exe patches (`wt-exepatch`)
 - [x] **incremental / hard-link game copy** so users do not need a second 95 GB copy
 - [ ] network hook (`wto_ws.dll` equivalent) so bare Gaijin host names resolve locally

@@ -10,10 +10,12 @@
   writing into a copy. Also reads the executable's `major.minor.build.revision` version.
 - `wt-patcher`: rewrite server addresses in `config/network.blk` and the `network` block of
   `config/settings.blk`; edit BLK documents inside a data pack while keeping every other
-  file byte for byte; hard-link or byte-copy a game folder, skipping player data folders;
-  remove a target before writing so a hard-linked stock file is never changed.
+  file byte for byte; apply GUI script patches to `gui.vromfs.bin` from a patch folder the
+  user supplies (CRLF-insensitive matching, one variant per patch, no half-applied patch);
+  hard-link or byte-copy a game folder, skipping player data folders; remove a target
+  before writing so a hard-linked stock file is never changed.
 - `wtools`: `game-copy`, `patch-check`, `patch-apply`. Patch definitions are not bundled;
-  `--patches` points at a patch set the user supplies.
+  `--patches` points at a patch set the user supplies, with `exe/` and/or `gui/`.
 - Synthetic PE tests for locating, captures, fixups and verified writes, plus opt-in
   real-data tests that rewrite the stock `char` and `aces` packs.
 

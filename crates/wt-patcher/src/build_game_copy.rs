@@ -12,7 +12,8 @@ use crate::char_pack::{rebuild_char_pack, CharPackResult};
 use crate::endpoint::LocalEndpoint;
 use crate::error::Result;
 use crate::executable::patch_executable;
-use crate::game_copy::{GameCopyFile, CHAR_PACK, EXECUTABLE, MAIN_PACK};
+use crate::game_copy::{GameCopyFile, CHAR_PACK, EXECUTABLE, GUI_PACK, MAIN_PACK};
+use crate::gui_pack::{rebuild_gui_pack, GuiPackResult};
 use crate::main_pack::rebuild_main_pack;
 use crate::network::NetworkRedirectReport;
 
@@ -21,6 +22,7 @@ use crate::network::NetworkRedirectReport;
 pub struct StockGameFiles {
     pub char_pack: Vec<u8>,
     pub main_pack: Vec<u8>,
+    pub gui_pack: Vec<u8>,
     pub executable: Vec<u8>,
 }
 
@@ -28,6 +30,7 @@ pub fn read_stock_game_files(folder: &Path) -> Result<StockGameFiles> {
     Ok(StockGameFiles {
         char_pack: fs::read(folder.join(CHAR_PACK))?,
         main_pack: fs::read(folder.join(MAIN_PACK))?,
+        gui_pack: fs::read(folder.join(GUI_PACK))?,
         executable: fs::read(folder.join(EXECUTABLE))?,
     })
 }
@@ -37,6 +40,8 @@ pub struct GameCopyInputs<'a> {
     pub endpoint: LocalEndpoint,
     /// Root of the exe patch set; without it the executable is left as the stock one.
     pub exe_patches: Option<&'a Path>,
+    /// Root of the GUI script patch set; without it the GUI pack is left as the stock one.
+    pub gui_patches: Option<&'a Path>,
     /// Write the local sign-up page address into the network config.
     pub local_registration: bool,
 }
@@ -45,16 +50,39 @@ pub struct GameCopyBuild {
     /// Every file to write, with unavailable patches left out.
     pub files: Vec<GameCopyFile>,
     pub char_pack: CharPackResult,
+    pub gui: Option<GuiPackResult>,
     pub engine_addresses: Vec<AddressChange>,
     pub exe_plan: Option<PatchPlan>,
     pub exe_description: Option<String>,
 }
 
 pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
+    let gui = match inputs.gui_patches {
+        Some(root) => Some(rebuild_gui_pack(
+            &inputs.stock.gui_pack,
+            &inputs.endpoint,
+            root,
+        )?),
+        None => None,
+    };
+
+    // The stock sign-up flow is replaced only when both registration patches apply; otherwise
+    // keep the stock URL unless the caller asked for the local page explicitly.
+    let local_registration = inputs.local_registration
+        || gui.as_ref().is_some_and(|gui| {
+            let ids: Vec<&str> = gui
+                .applied
+                .iter()
+                .map(|applied| applied.patch_id.as_str())
+                .collect();
+            ids.contains(&"registration/open-local-page")
+                && ids.contains(&"registration/keep-local-page-embedded")
+        });
+
     let char_pack = rebuild_char_pack(
         &inputs.stock.char_pack,
         &inputs.endpoint,
-        inputs.local_registration,
+        local_registration,
     )?;
     let main_pack = rebuild_main_pack(&inputs.stock.main_pack, &inputs.endpoint)?;
 
@@ -68,6 +96,12 @@ pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
             content: main_pack.pack,
         },
     ];
+    if let Some(gui) = &gui {
+        files.push(GameCopyFile {
+            path: PathBuf::from(GUI_PACK),
+            content: gui.pack.clone(),
+        });
+    }
 
     let (exe_plan, exe_description) = match inputs.exe_patches {
         Some(root) => {
@@ -84,6 +118,7 @@ pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
     Ok(GameCopyBuild {
         files,
         char_pack,
+        gui,
         engine_addresses: main_pack.addresses,
         exe_plan,
         exe_description,

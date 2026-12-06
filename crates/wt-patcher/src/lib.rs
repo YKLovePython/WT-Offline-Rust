@@ -15,6 +15,8 @@ pub mod error;
 pub mod essential;
 pub mod executable;
 pub mod game_copy;
+pub mod gui_pack;
+pub mod gui_patch;
 pub mod main_pack;
 pub mod network;
 pub mod pack_edit;
@@ -32,6 +34,10 @@ pub use executable::{patch_executable, ExecutableResult};
 pub use game_copy::{
     assert_writable_copy, copy_game, is_in_steam_library, write_game_copy, CopyMethod, CopyStats,
     GameCopyFile, CHAR_PACK, EXECUTABLE, GUI_PACK, MAIN_PACK, PLAYER_DATA_FOLDERS,
+};
+pub use gui_pack::{rebuild_gui_pack, AppliedGuiPatch, GuiPackResult};
+pub use gui_patch::{
+    load_gui_patches, read_fragment, GuiScriptEdit, GuiScriptPatch, GuiScriptVariant,
 };
 pub use main_pack::{rebuild_main_pack, MainPackResult, ENGINE_SETTINGS_PATH};
 pub use network::{
