@@ -33,7 +33,7 @@ jobs:
             target: aarch64-apple-darwin
             archive: wtools-macos-arm64.tar.gz
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
