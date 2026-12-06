@@ -4,10 +4,11 @@
 //! placeholder decal and skin indexes.
 
 use wt_blk::BlkBlock;
+use wt_vromfs::read_archive;
 
-use crate::decals::{offline_decal_index, DECALS_CONFIG_PATH};
+use crate::decals::{offline_decal_index, DECALS_CONFIG_PATH, DECALS_INDEX_PATH};
 use crate::endpoint::LocalEndpoint;
-use crate::error::Result;
+use crate::error::{PatcherError, Result};
 use crate::features::{enable_features_for_everyone, GAME_SETTINGS_PATH, OFFLINE_FEATURES};
 use crate::network::{redirect_network_config, NetworkRedirectReport, NETWORK_CONFIG_PATH};
 use crate::pack_edit::{edit_pack_blks, read_pack_blk, AddedFile, BlkEdit};
@@ -47,6 +48,15 @@ pub fn rebuild_char_pack(
     options: CharPackOptions,
 ) -> Result<CharPackResult> {
     let decals = if options.placeholder_decals {
+        if read_archive(stock_pack)?
+            .files
+            .contains_key(DECALS_INDEX_PATH)
+        {
+            return Err(PatcherError::edit(format!(
+                "the data pack already has {DECALS_INDEX_PATH}; this folder looks like an offline copy, \
+                 so use the stock game folder as the input"
+            )));
+        }
         Some(offline_decal_index(&read_pack_blk(
             stock_pack,
             DECALS_CONFIG_PATH,

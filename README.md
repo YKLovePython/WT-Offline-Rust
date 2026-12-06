@@ -110,6 +110,9 @@ wtools game-copy "...\War Thunder" "D:\WT-Copy"
 - 把礼包车辆的 `wto_pack_<载具>` 和 Premium 档位的 GUID 写进 `config/gui.blk` 的
   `bundles/guid`，商店才能打开对应页面。
 
+输入必须是原版游戏目录。已经打过补丁的副本会被识别并拒绝（包里已经有
+`dldata/downloadable_decals.blk`），避免在离线副本上再叠一层补丁。
+
 写入 Steam 库目录前需要 `--steam-library-confirmed`；这是为了保护原版在线客户端。默认
 跳过 `.game_logs`、`cache`、`replays`、`screenshots`、`usermissions` 等玩家数据目录。
 

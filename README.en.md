@@ -118,6 +118,9 @@ Besides addresses, `patch-apply` also:
 - registers gift-vehicle `wto_pack_<vehicle>` and Premium-tier GUIDs in `config/gui.blk`
   `bundles/guid` so the shop can open their pages.
 
+The input must be the stock game folder. An already patched copy is detected and refused
+(its pack already has `dldata/downloadable_decals.blk`), so patches are never stacked twice.
+
 Writing into a Steam library needs `--steam-library-confirmed`, which protects the online
 client. Player data folders (`.game_logs`, `cache`, `replays`, `screenshots`,
 `usermissions`) are skipped.
