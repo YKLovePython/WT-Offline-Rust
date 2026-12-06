@@ -143,7 +143,7 @@ fn read_block_records(
             && (first_block != next_first_block
                 || first_block
                     .checked_add(own_blocks)
-                    .map_or(true, |end| end > block_count))
+                    .is_none_or(|end| end > block_count))
         {
             return Err(BlkError::new(format!(
                 "block {index} has an inconsistent sub-block range"
@@ -151,7 +151,7 @@ fn read_block_records(
         }
         if first_param
             .checked_add(own_params)
-            .map_or(true, |end| end > param_count)
+            .is_none_or(|end| end > param_count)
         {
             return Err(BlkError::new(format!(
                 "block {index} has an inconsistent parameter range"
