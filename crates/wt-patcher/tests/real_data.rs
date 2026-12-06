@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use wt_blk::BlkValue;
+use wt_blk::{find_block, find_param, BlkValue};
 use wt_patcher::{
     blocking_failures, load_gui_patches, local_endpoint, read_pack_blk, rebuild_char_pack,
-    rebuild_gui_pack, rebuild_main_pack, redirect_addresses, ENGINE_SETTINGS_PATH, GUI_PACK,
-    NETWORK_CONFIG_PATH,
+    rebuild_gui_pack, rebuild_main_pack, redirect_addresses, CharPackOptions, DECALS_INDEX_PATH,
+    ENGINE_SETTINGS_PATH, GAME_SETTINGS_PATH, GUI_CONFIG_PATH, GUI_PACK, NETWORK_CONFIG_PATH,
+    OFFLINE_FEATURES, SKINS_INDEX_PATH,
 };
 use wt_vromfs::read_archive;
 
@@ -33,7 +34,15 @@ fn rewrites_a_real_char_pack() {
     let endpoint = local_endpoint(47115).unwrap();
     let stock = fs::read(game.join("char.vromfs.bin")).expect("read char.vromfs.bin");
 
-    let result = rebuild_char_pack(&stock, &endpoint, false).expect("rebuild char pack");
+    let result = rebuild_char_pack(
+        &stock,
+        &endpoint,
+        CharPackOptions {
+            placeholder_decals: true,
+            local_registration: false,
+        },
+    )
+    .expect("rebuild char pack");
     assert!(
         !result.network.addresses.is_empty(),
         "the stock network.blk has no server addresses to rewrite"
@@ -42,23 +51,57 @@ fn rewrites_a_real_char_pack() {
         !result.network.environments.is_empty(),
         "the stock network.blk has no environment blocks"
     );
+    assert!(
+        !result.features.is_empty(),
+        "the stock game_settings.blk already gives everyone every offline feature"
+    );
+    assert!(
+        result.revealed_vehicles > 0,
+        "the stock shop.blk hides no vehicle, so there is nothing to reveal"
+    );
+    assert!(
+        result.placeholder_decals.unwrap_or(0) > 0,
+        "the stock decals.blk lists no decal"
+    );
 
     let before = read_archive(&stock).unwrap();
     let after = read_archive(&result.pack).unwrap();
-    assert_eq!(
-        before.files.keys().collect::<Vec<_>>(),
-        after.files.keys().collect::<Vec<_>>()
-    );
+    let edited = [NETWORK_CONFIG_PATH, GAME_SETTINGS_PATH, "config/shop.blk"];
     for (path, content) in &before.files {
-        if path == NETWORK_CONFIG_PATH {
+        if edited.contains(&path.as_str()) {
             continue;
         }
         assert_eq!(
             content,
             after.files.get(path).unwrap(),
-            "{path} changed while only network.blk should"
+            "{path} changed although only network.blk, game_settings.blk and shop.blk should"
         );
     }
+    assert!(after.files.contains_key(DECALS_INDEX_PATH));
+    assert!(after.files.contains_key(SKINS_INDEX_PATH));
+    assert_eq!(
+        after.files.len(),
+        before.files.len() + 2,
+        "the rebuild should add exactly the two decal index files"
+    );
+
+    let settings = read_pack_blk(&result.pack, GAME_SETTINGS_PATH).unwrap();
+    let features = find_block(&settings, "features").expect("game_settings.blk has features");
+    for name in OFFLINE_FEATURES {
+        let feature = find_block(features, name).expect("offline feature exists");
+        let condition = find_param(feature, "condition").expect("feature has a condition");
+        assert_eq!(condition.value, BlkValue::String("".into()), "{name}");
+    }
+
+    let shop = read_pack_blk(&result.pack, "config/shop.blk").unwrap();
+    let mut hidden = 0;
+    for country in &shop.blocks {
+        count_hidden(country, &mut hidden);
+    }
+    assert_eq!(
+        hidden, 0,
+        "shop.blk still hides vehicles behind research or a sale"
+    );
 
     let mut network = read_pack_blk(&result.pack, NETWORK_CONFIG_PATH).unwrap();
     assert!(
@@ -97,10 +140,15 @@ fn rewrites_a_real_main_pack() {
     let endpoint = local_endpoint(47115).unwrap();
     let stock = fs::read(game.join("aces.vromfs.bin")).expect("read aces.vromfs.bin");
 
-    let result = rebuild_main_pack(&stock, &endpoint).expect("rebuild main pack");
+    let result = rebuild_main_pack(&stock, &endpoint, &[]).expect("rebuild main pack");
     assert!(
         !result.addresses.is_empty(),
         "the stock settings.blk has no server addresses to rewrite"
+    );
+    assert_eq!(
+        result.bundle_guids,
+        wt_patcher::EXTRA_STORE_BUNDLE_GUIDS.len(),
+        "the premium store bundles should always be registered"
     );
 
     let mut settings = read_pack_blk(&result.pack, ENGINE_SETTINGS_PATH).unwrap();
@@ -113,6 +161,25 @@ fn rewrites_a_real_main_pack() {
         redirect_addresses(network, &endpoint, &["network"]).is_empty(),
         "a second rewrite still changes addresses, so the first was incomplete"
     );
+
+    let gui = read_pack_blk(&result.pack, GUI_CONFIG_PATH).unwrap();
+    let guid = find_block(find_block(&gui, "bundles").unwrap(), "guid").unwrap();
+    let premium = find_param(guid, "wto_prem_20d").expect("premium bundle GUID is registered");
+    assert_eq!(
+        premium.value,
+        BlkValue::String("A1E00020-5754-4F46-8F00-000000000020".into())
+    );
+}
+
+fn count_hidden(block: &wt_blk::BlkBlock, hidden: &mut usize) {
+    for entry in &block.blocks {
+        if entry.params.iter().any(|param| {
+            param.name == "showOnlyWhenResearch" || param.name == "showOnlyWhenAvailableForPurchase"
+        }) {
+            *hidden += 1;
+        }
+        count_hidden(entry, hidden);
+    }
 }
 
 #[test]

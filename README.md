@@ -19,7 +19,7 @@
 | `wt-vromfs` | `packages/vromfs` | ✅ 容器、zstd + XOR、镜像文件表、读写 |
 | `wt-jsonc` | `packages/jsonc` | ✅ 带注释 JSON |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ 解析、特征码/字符串引用定位、补丁计划与写入 |
-| `wt-patcher` | `packages/patcher` | ✅ 服务器地址重写、GUI 脚本补丁、改包、硬链接副本 |
+| `wt-patcher` | `packages/patcher` | ✅ 地址重写、GUI 脚本、功能开关、科技树、贴花占位、商店礼包、硬链接副本 |
 | `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID、离线副本 |
 | `wt-server` | `apps/server` | ⏳ 未开始（见 [路线图](docs/ROADMAP.md)） |
 | `wt-launcher` | `apps/launcher` | ⏳ 未开始（计划用 Tauri 替代 Electron） |
@@ -93,9 +93,22 @@ wtools patch-apply "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
 # 有自己的补丁集时（目录下应有 exe/ 和 gui/），同时给 aces.exe 和 GUI 脚本打补丁
 wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches
 
+# 本地服务器还会卖多车礼包时，把礼包 id 注册进商店（可重复）
+wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches `
+  --multi-vehicle-pack wto_pack_bundle
+
 # 只建硬链接副本，不修改任何包；跨盘或想完全独立时加 --copy
 wtools game-copy "...\War Thunder" "D:\WT-Copy"
 ```
+
+`patch-apply` 除了改地址，还会：
+
+- 打开 `config/game_settings.blk` 里三个离线功能开关（跳过基础教学、直接使用 GJN 支付）；
+- 去掉 `config/shop.blk` 里“研究后可见”“促销时可见”两个隐藏标记，让科技树显示全部载具；
+- 默认放入占位贴花/涂装索引（1598 个贴花指向客户端自带的 `star` / `panther` 贴图），
+  玩家自己复制了 `cache/` 时可加 `--no-placeholder-decals`；
+- 把礼包车辆的 `wto_pack_<载具>` 和 Premium 档位的 GUID 写进 `config/gui.blk` 的
+  `bundles/guid`，商店才能打开对应页面。
 
 写入 Steam 库目录前需要 `--steam-library-confirmed`；这是为了保护原版在线客户端。默认
 跳过 `.game_logs`、`cache`、`replays`、`screenshots`、`usermissions` 等玩家数据目录。

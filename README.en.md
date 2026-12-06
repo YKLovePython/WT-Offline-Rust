@@ -20,7 +20,7 @@ plus `wtools`, a command-line toolkit for War Thunder's offline data files.
 | `wt-vromfs` | `packages/vromfs` | ✅ container (zstd + XOR + MD5), image tables (SHA-1), read/write |
 | `wt-jsonc` | `packages/jsonc` | ✅ JSON with comments |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ parsing, signature/string-ref locating, plan and write |
-| `wt-patcher` | `packages/patcher` | ✅ address rewriting, GUI script patches, pack edits, hard-link copies |
+| `wt-patcher` | `packages/patcher` | ✅ addresses, GUI scripts, feature flags, tech tree, decals, store bundles, hard-link copies |
 | `wtools` | new CLI | ✅ list, extract, patch packs; BLK text; GUIDs; offline copy |
 | `wt-server` | `apps/server` | ⏳ not started, see [roadmap](docs/ROADMAP.md) |
 | `wt-launcher` | `apps/launcher` | ⏳ planned as a Tauri app instead of Electron |
@@ -98,9 +98,25 @@ wtools patch-apply "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
 # and the GUI scripts
 wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches
 
+# When the local server sells multi-vehicle packs, register their ids (repeatable)
+wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches `
+  --multi-vehicle-pack wto_pack_bundle
+
 # Only make a hard-link copy, change nothing; use --copy across volumes
 wtools game-copy "...\War Thunder" "D:\WT-Copy"
 ```
+
+Besides addresses, `patch-apply` also:
+
+- turns on the three offline feature flags in `config/game_settings.blk` (skip base
+  tutorials, pay with GJN);
+- removes the "research first" and "only on sale" hiding flags in `config/shop.blk` so the
+  tech tree shows every vehicle;
+- stores a placeholder decal/skin index by default (1598 decals pointing at the client's own
+  `star` / `panther` textures); use `--no-placeholder-decals` when the player's `cache/` is
+  copied;
+- registers gift-vehicle `wto_pack_<vehicle>` and Premium-tier GUIDs in `config/gui.blk`
+  `bundles/guid` so the shop can open their pages.
 
 Writing into a Steam library needs `--steam-library-confirmed`, which protects the online
 client. Player data folders (`.game_logs`, `cache`, `replays`, `screenshots`,

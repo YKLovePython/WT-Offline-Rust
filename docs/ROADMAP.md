@@ -17,6 +17,9 @@ Port `packages/patcher`, `packages/exepatch` and `packages/vromfs` usage:
 
 - [x] address rewriting in `config/network.blk` and `config/settings.blk`
 - [x] GUI script patches
+- [x] offline feature flags in `config/game_settings.blk`
+- [x] reveal hidden tech-tree vehicles in `config/shop.blk`
+- [x] placeholder decal/skin index and store bundle GUIDs
 - [x] PE image parsing and signature-based exe patches (`wt-exepatch`)
 - [x] **incremental / hard-link game copy** so users do not need a second 95 GB copy
 - [ ] network hook (`wto_ws.dll` equivalent) so bare Gaijin host names resolve locally

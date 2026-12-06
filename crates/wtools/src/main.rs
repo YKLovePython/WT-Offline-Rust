@@ -13,7 +13,7 @@ use wt_blk::{
 use wt_exepatch::{describe_plan, load_patches, plan_patches, PeImage};
 use wt_patcher::{
     assert_writable_copy, blocking_failures, build_game_copy, copy_game, executable_version,
-    inspect_network, local_endpoint, read_stock_game_files, rebuild_gui_pack, write_game_copy,
+    inspect_char_pack, local_endpoint, read_stock_game_files, rebuild_gui_pack, write_game_copy,
     CopyMethod, GameCopyInputs, CHAR_PACK, EXECUTABLE, GUI_PACK, MAIN_PACK,
 };
 use wt_vromfs::{put_file, read_archive, write_archive};
@@ -154,6 +154,12 @@ enum Command {
         /// Write the local sign-up page address into the network config.
         #[arg(long)]
         local_registration: bool,
+        /// Copy the player's decal source instead of storing the placeholder decal index.
+        #[arg(long)]
+        no_placeholder_decals: bool,
+        /// A multi-vehicle pack the local server sells (repeatable).
+        #[arg(long = "multi-vehicle-pack")]
+        multi_vehicle_packs: Vec<String>,
     },
 }
 
@@ -294,7 +300,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
 
             let char_pack = fs::read(stock.join(CHAR_PACK))?;
-            let network = inspect_network(&char_pack, &endpoint, false)?;
+            let report = inspect_char_pack(&char_pack, &endpoint, false)?;
+            let network = &report.network;
             println!(
                 "network.blk: {} environment(s): {}",
                 network.environments.len(),
@@ -310,6 +317,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if network.addresses.len() > 10 {
                 println!("  ... and {} more", network.addresses.len() - 10);
             }
+            println!(
+                "features turned on for everyone: {}",
+                report.features.join(", ")
+            );
+            println!("tech-tree vehicles revealed: {}", report.revealed_vehicles);
 
             if let Some(patches) = patches {
                 let mut any = false;
@@ -356,6 +368,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             copy,
             steam_library_confirmed,
             local_registration,
+            no_placeholder_decals,
+            multi_vehicle_packs,
         } => {
             let endpoint = local_endpoint(port)?;
             assert_writable_copy(&stock, &out, steam_library_confirmed)?;
@@ -383,6 +397,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 exe_patches: exe_patches.as_deref(),
                 gui_patches: gui_patches.as_deref(),
                 local_registration,
+                placeholder_decals: !no_placeholder_decals,
+                multi_vehicle_pack_ids: &multi_vehicle_packs,
             })?;
 
             let mut blocking = Vec::new();
@@ -437,6 +453,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "engine addresses rewritten: {}",
                 build.engine_addresses.len()
             );
+            println!("store bundle GUIDs registered: {}", build.bundle_guids);
+            if build.char_pack.features.is_empty() {
+                println!("features turned on for everyone: none (already on)");
+            } else {
+                println!(
+                    "features turned on for everyone: {}",
+                    build.char_pack.features.join(", ")
+                );
+            }
+            println!(
+                "tech-tree vehicles revealed: {}",
+                build.char_pack.revealed_vehicles
+            );
+            match build.char_pack.placeholder_decals {
+                Some(decals) => println!("placeholder decals: {decals}"),
+                None => println!("placeholder decals: left out (--no-placeholder-decals)"),
+            }
             match &build.exe_description {
                 Some(description) => println!("executable:\n{description}"),
                 None => println!("executable: unchanged (no --patches)"),

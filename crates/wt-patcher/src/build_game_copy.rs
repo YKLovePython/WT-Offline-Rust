@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use wt_exepatch::PatchPlan;
 
 use crate::address::AddressChange;
-use crate::char_pack::{rebuild_char_pack, CharPackResult};
+use crate::bundles::{offline_pack_bundle_guids, WPCOST_PATH};
+use crate::char_pack::{rebuild_char_pack, CharPackOptions, CharPackResult};
 use crate::endpoint::LocalEndpoint;
 use crate::error::Result;
 use crate::executable::patch_executable;
@@ -16,6 +17,7 @@ use crate::game_copy::{GameCopyFile, CHAR_PACK, EXECUTABLE, GUI_PACK, MAIN_PACK}
 use crate::gui_pack::{rebuild_gui_pack, GuiPackResult};
 use crate::main_pack::rebuild_main_pack;
 use crate::network::NetworkRedirectReport;
+use crate::pack_edit::read_pack_blk;
 
 /// The stock files the build changes.
 #[derive(Debug, Clone)]
@@ -44,6 +46,10 @@ pub struct GameCopyInputs<'a> {
     pub gui_patches: Option<&'a Path>,
     /// Write the local sign-up page address into the network config.
     pub local_registration: bool,
+    /// Store the placeholder decal index; false when the player's own decal source was copied.
+    pub placeholder_decals: bool,
+    /// Ids of the multi-vehicle packs the local server sells.
+    pub multi_vehicle_pack_ids: &'a [String],
 }
 
 pub struct GameCopyBuild {
@@ -52,6 +58,8 @@ pub struct GameCopyBuild {
     pub char_pack: CharPackResult,
     pub gui: Option<GuiPackResult>,
     pub engine_addresses: Vec<AddressChange>,
+    /// Store bundle GUIDs registered in `config/gui.blk` of the main pack.
+    pub bundle_guids: usize,
     pub exe_plan: Option<PatchPlan>,
     pub exe_description: Option<String>,
 }
@@ -79,12 +87,23 @@ pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
                 && ids.contains(&"registration/keep-local-page-embedded")
         });
 
+    let wpcost = read_pack_blk(&inputs.stock.char_pack, WPCOST_PATH)?;
+    let pack_ids: Vec<&str> = inputs
+        .multi_vehicle_pack_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let bundles = offline_pack_bundle_guids(&wpcost, &pack_ids);
+
     let char_pack = rebuild_char_pack(
         &inputs.stock.char_pack,
         &inputs.endpoint,
-        local_registration,
+        CharPackOptions {
+            placeholder_decals: inputs.placeholder_decals,
+            local_registration,
+        },
     )?;
-    let main_pack = rebuild_main_pack(&inputs.stock.main_pack, &inputs.endpoint)?;
+    let main_pack = rebuild_main_pack(&inputs.stock.main_pack, &inputs.endpoint, &bundles)?;
 
     let mut files = vec![
         GameCopyFile {
@@ -120,6 +139,7 @@ pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
         char_pack,
         gui,
         engine_addresses: main_pack.addresses,
+        bundle_guids: main_pack.bundle_guids,
         exe_plan,
         exe_description,
     })
@@ -131,6 +151,21 @@ pub fn inspect_network(
     endpoint: &LocalEndpoint,
     local_registration: bool,
 ) -> Result<NetworkRedirectReport> {
-    let result = rebuild_char_pack(stock_char_pack, endpoint, local_registration)?;
-    Ok(result.network)
+    Ok(inspect_char_pack(stock_char_pack, endpoint, local_registration)?.network)
+}
+
+/// The char-pack report without the placeholder decal index, for a read-only preview.
+pub fn inspect_char_pack(
+    stock_char_pack: &[u8],
+    endpoint: &LocalEndpoint,
+    local_registration: bool,
+) -> Result<CharPackResult> {
+    rebuild_char_pack(
+        stock_char_pack,
+        endpoint,
+        CharPackOptions {
+            placeholder_decals: false,
+            local_registration,
+        },
+    )
 }
