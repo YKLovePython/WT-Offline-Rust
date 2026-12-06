@@ -122,6 +122,24 @@ payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或�
 - `nm` 文件本身是共享名表：8 字节哈希 + 32 字节字典 id（全 0 表示没有字典）+ zstd 名表。
 - 超出范围的偏移必须拒绝，不能 panic，也不能写到输出目录之外。
 
+## PE32+（`aces.exe`）
+
+补丁器只读需要的部分，全部做边界检查：
+
+- DOS 头 `MZ`，`0x3c` 处的 PE 头偏移，`PE\0\0` 签名；
+- COFF 头里的节区数、可选头大小；可选头 magic 必须为 `0x20b`（PE32+）；
+- 可选头 `+112` 为数据目录，索引 3 是异常目录（`RUNTIME_FUNCTION` 数组，
+  每项 12 字节：begin RVA、end RVA、unwind 信息）。用它把地址映射到函数范围；
+- 节区表每项 40 字节：名字、virtualSize、RVA、rawSize、rawOffset；
+- RVA → 文件偏移：找到包含它的节区，`rawOffset + (rva - sectionRva)`，且必须落在
+  `rawSize` 内；
+- 版本资源的 `VS_FIXEDFILEINFO` 签名 `0xFEEF04BD`，读 `dwFileVersionMS/LS` 得到
+  `major.minor.build.revision`。
+
+补丁定义用空格分隔的十六进制字节和 `??` 通配符；`signature` 在节区里按最长固定段
+定位，`string_ref` 用字符串地址反查 rip-relative `lea`，`within` 在已知函数范围内再
+搜索。写之前先核对 `expect_original`，任何不确定都拒绝，而不是猜地址。
+
 ## 安全边界
 
 - 解析器对长度、偏移、计数都做检查；失败返回错误，不 panic。

@@ -4,6 +4,8 @@ members = [
     "crates/wt-blk",
     "crates/wt-vromfs",
     "crates/wt-jsonc",
+    "crates/wt-exepatch",
+    "crates/wt-patcher",
     "crates/wtools",
 ]
 

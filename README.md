@@ -18,13 +18,16 @@
 | `wt-blk` | `packages/blk` | ✅ 二进制 BLK 读写、共享名表、文本输出、GUID |
 | `wt-vromfs` | `packages/vromfs` | ✅ 容器、zstd + XOR、镜像文件表、读写 |
 | `wt-jsonc` | `packages/jsonc` | ✅ 带注释 JSON |
-| `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID |
+| `wt-exepatch` | `packages/exepatch` | ✅ PE32+ 解析、特征码/字符串引用定位、补丁计划与写入 |
+| `wt-patcher` | `packages/patcher` | ✅ 服务器地址重写、改包、硬链接副本；GUI 脚本补丁待做 |
+| `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID、离线副本 |
 | `wt-server` | `apps/server` | ⏳ 未开始（见 [路线图](docs/ROADMAP.md)） |
 | `wt-launcher` | `apps/launcher` | ⏳ 未开始（计划用 Tauri 替代 Electron） |
 | `wto-net` | `native/wto-net` | ⏳ 未开始（C 的 Hook DLL，优先级低） |
 
-**目前还不能直接启动离线对战。** 这一版交付的是可测试、可复用的地基和工具，服务器会按
-[路线图](docs/ROADMAP.md) 分阶段迁移。
+**目前还不能直接启动离线对战。** 这一版已经能生成“指向本地服务器”的离线副本，但本地
+服务器、GUI 脚本补丁和网络 Hook 仍按 [路线图](docs/ROADMAP.md) 分阶段迁移。仓库不包含
+任何补丁定义或游戏文件；需要时用 `--patches` 指向你自己的补丁集。
 
 ## 安装
 
@@ -76,6 +79,27 @@ wtools jsonc tuning/default.jsonc
 wtools guid wto_pack_mig_15
 ```
 
+### 离线副本与补丁
+
+```powershell
+# 只读预览：游戏版本、会被改写的服务器地址、补丁是否能应用
+wtools patch-check "C:\Program Files (x86)\Steam\steamapps\common\War Thunder"
+
+# 建离线副本并重写 char.vromfs.bin / aces.vromfs.bin 里的服务器地址。
+# 默认用硬链接，不再复制 95 GB；重新生成的 2 个包和（可选的）aces.exe 会断开链接单独写。
+wtools patch-apply "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
+  "D:\WT-Offline" --port 47115
+
+# 有自己的补丁集时（目录下应有 exe/），同时给 aces.exe 打签名补丁
+wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches
+
+# 只建硬链接副本，不修改任何包；跨盘或想完全独立时加 --copy
+wtools game-copy "...\War Thunder" "D:\WT-Copy"
+```
+
+写入 Steam 库目录前需要 `--steam-library-confirmed`；这是为了保护原版在线客户端。默认
+跳过 `.game_logs`、`cache`、`replays`、`screenshots`、`usermissions` 等玩家数据目录。
+
 `wtools --help` 查看全部命令。
 
 ## 构建与测试
@@ -109,16 +133,19 @@ cargo test --workspace
 
 设了变量时，`crates/wtools/tests/real_data.rs` 会解包 `char.vromfs.bin`、用 `nm`
 读 `config/network.blk`、把它重编码成自包含 BLK 再读回，并把整个包改包后逐字节比对；
-没设就自动跳过，CI 不需要游戏。
+`crates/wt-patcher/tests/real_data.rs` 还会重写真实的 `char` / `aces` 包并确认第二次
+重写不再改动地址。没设变量就自动跳过，CI 不需要游戏。
 
 ## 目录结构
 
 ```text
 crates/
-  wt-blk/      BLK 格式（模型、二进制编解码、名表、文本输出、GUID）
-  wt-vromfs/   .vromfs.bin 容器与镜像（zstd、XOR、MD5/SHA-1）
-  wt-jsonc/    带注释 JSON
-  wtools/      命令行入口
+  wt-blk/       BLK 格式（模型、二进制编解码、名表、文本输出、GUID）
+  wt-vromfs/    .vromfs.bin 容器与镜像（zstd、XOR、MD5/SHA-1）
+  wt-jsonc/     带注释 JSON
+  wt-exepatch/  PE32+ 解析、特征码定位、补丁计划与写入
+  wt-patcher/   地址重写、改包、游戏副本（硬链接）
+  wtools/       命令行入口
 docs/ROADMAP.md
 .github/workflows/  CI 与 Release
 ```
@@ -141,8 +168,8 @@ docs/ROADMAP.md
 
 - **写代码 / 编译**：8 GB 内存够用，4 核以上更舒服。
 - **跑重写后的服务器 + 启动器**：几十 MB 到几百 MB。
-- **真正跑离线对战**：战雷客户端官方推荐 16 GB 内存；磁盘需要原版游戏（约 95 GB）
-  外加一份打了补丁的副本。后续计划做增量/硬链接副本，避免再复制一整份。
+- **真正跑离线对战**：战雷客户端官方推荐 16 GB 内存；磁盘需要原版游戏（约 95 GB）。
+  离线副本默认用硬链接，几乎不额外占空间；只有被重写的包和 exe 会单独占用（约 150 MB）。
 - **本项目的工具本身**：不复制游戏，只读写指定文件。
 
 ## 许可与法律

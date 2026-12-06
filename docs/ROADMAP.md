@@ -9,16 +9,17 @@ TypeScript format packages. This port replaces them one layer at a time, bottom-
 - [x] `wt-vromfs`: container, zstd + XOR, image table, read/write
 - [x] `wt-jsonc`: JSON with comments
 - [x] `wtools`: list/extract/put vromfs, BLK to text, JSONC, GUID
-- [ ] CI on Linux/Windows/macOS and tagged release binaries
+- [x] CI on Linux/Windows/macOS and tagged release binaries
 
 ## Phase 1 — patcher
 
 Port `packages/patcher`, `packages/exepatch` and `packages/vromfs` usage:
 
-- address rewriting in `config/network.blk` and `config/settings.blk`
-- GUI script patches
-- PE image parsing and signature-based exe patches
-- **incremental / hard-link game copy** so users do not need a second 95 GB copy
+- [x] address rewriting in `config/network.blk` and `config/settings.blk`
+- [ ] GUI script patches
+- [x] PE image parsing and signature-based exe patches (`wt-exepatch`)
+- [x] **incremental / hard-link game copy** so users do not need a second 95 GB copy
+- [ ] network hook (`wto_ws.dll` equivalent) so bare Gaijin host names resolve locally
 
 ## Phase 2 — server core
 

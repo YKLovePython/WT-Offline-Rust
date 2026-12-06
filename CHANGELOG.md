@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — Phase 1 patcher
+
+### Added
+
+- `wt-exepatch`: PE32+ section and RVA/file-offset mapping, function ranges from the
+  exception directory, wildcard byte patterns, `signature` / `string_ref` / `within`
+  locating, captures and rel32 fixups, variant selection, verified patch plans, and
+  writing into a copy. Also reads the executable's `major.minor.build.revision` version.
+- `wt-patcher`: rewrite server addresses in `config/network.blk` and the `network` block of
+  `config/settings.blk`; edit BLK documents inside a data pack while keeping every other
+  file byte for byte; hard-link or byte-copy a game folder, skipping player data folders;
+  remove a target before writing so a hard-linked stock file is never changed.
+- `wtools`: `game-copy`, `patch-check`, `patch-apply`. Patch definitions are not bundled;
+  `--patches` points at a patch set the user supplies.
+- Synthetic PE tests for locating, captures, fixups and verified writes, plus opt-in
+  real-data tests that rewrite the stock `char` and `aces` packs.
+
+### Security
+
+- `patch-apply` refuses essential-patch failures, refuses the stock folder as output (or a
+  folder containing it), and refuses a Steam library without explicit confirmation.
+
 ## 0.1.0 — 2026-12-07
 
 First public foundation release.

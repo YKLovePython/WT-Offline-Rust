@@ -10,6 +10,12 @@ use clap::{Parser, Subcommand};
 use wt_blk::{
     decode_blk, encode_blk, format_blk_text, parse_shared_name_map, stable_guid, SharedNameContext,
 };
+use wt_exepatch::{describe_plan, load_patches, plan_patches, PeImage};
+use wt_patcher::{
+    assert_writable_copy, blocking_failures, build_game_copy, copy_game, executable_version,
+    inspect_network, local_endpoint, read_stock_game_files, write_game_copy, CopyMethod,
+    GameCopyInputs, CHAR_PACK, EXECUTABLE, MAIN_PACK,
+};
 use wt_vromfs::{put_file, read_archive, write_archive};
 
 #[derive(Parser)]
@@ -95,6 +101,58 @@ enum Command {
     Guid {
         /// Entitlement text, e.g. wto_pack_vehicle_name.
         text: String,
+    },
+
+    /// Create a game copy that shares unchanged files with the stock folder.
+    ///
+    /// Hard links need both folders on one volume and take no extra disk space. The stock
+    /// folder is only read. Player data folders (logs, cache, replays) are not copied.
+    GameCopy {
+        /// The stock War Thunder folder.
+        stock: PathBuf,
+        /// New or empty output folder.
+        out: PathBuf,
+        /// Copy every byte instead of hard-linking (works across volumes).
+        #[arg(long)]
+        copy: bool,
+        /// Confirm writing into a Steam library folder.
+        #[arg(long)]
+        steam_library_confirmed: bool,
+    },
+
+    /// Show the game version and check a patch set without writing anything.
+    PatchCheck {
+        /// The stock War Thunder folder.
+        stock: PathBuf,
+        /// Local server port used in the preview.
+        #[arg(long, default_value_t = 47115)]
+        port: u16,
+        /// Patch set root: the folder that contains exe/.
+        #[arg(long)]
+        patches: Option<PathBuf>,
+    },
+
+    /// Build an offline game copy: rewrite server addresses and, with a patch set, aces.exe.
+    PatchApply {
+        /// The stock War Thunder folder.
+        stock: PathBuf,
+        /// New or empty output folder for the offline copy.
+        out: PathBuf,
+        /// Local server port written into the data packs.
+        #[arg(long, default_value_t = 47115)]
+        port: u16,
+        /// Patch set root: the folder that contains exe/.
+        #[arg(long)]
+        patches: Option<PathBuf>,
+        /// Copy every byte instead of hard-linking unchanged files.
+        #[arg(long)]
+        copy: bool,
+        /// Confirm writing into a Steam library folder.
+        #[arg(long)]
+        steam_library_confirmed: bool,
+        /// Write the local sign-up page address into the network config.
+        #[arg(long)]
+        local_registration: bool,
     },
 }
 
@@ -190,8 +248,189 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Guid { text } => {
             println!("{}", stable_guid(&text));
         }
+
+        Command::GameCopy {
+            stock,
+            out,
+            copy,
+            steam_library_confirmed,
+        } => {
+            assert_writable_copy(&stock, &out, steam_library_confirmed)?;
+            let method = if copy {
+                CopyMethod::Copy
+            } else {
+                CopyMethod::HardLink
+            };
+            println!(
+                "copying {} to {} ({})...",
+                stock.display(),
+                out.display(),
+                if copy { "bytes" } else { "hard links" }
+            );
+            let mut progress = Progress::default();
+            let stats = copy_game(&stock, &out, method, &mut |bytes, files| {
+                progress.report(bytes, files);
+            })?;
+            println!(
+                "copied {} file(s), {:.1} GiB: {} shared, {} copied",
+                stats.files,
+                gib(stats.bytes),
+                stats.linked,
+                stats.copied
+            );
+        }
+
+        Command::PatchCheck {
+            stock,
+            port,
+            patches,
+        } => {
+            let endpoint = local_endpoint(port)?;
+            let executable = fs::read(stock.join(EXECUTABLE))?;
+            println!(
+                "game version: {}",
+                executable_version(&executable).unwrap_or_else(|| "unknown".to_string())
+            );
+
+            let char_pack = fs::read(stock.join(CHAR_PACK))?;
+            let network = inspect_network(&char_pack, &endpoint, false)?;
+            println!(
+                "network.blk: {} environment(s): {}",
+                network.environments.len(),
+                network.environments.join(", ")
+            );
+            println!(
+                "server addresses that would be redirected: {}",
+                network.addresses.len()
+            );
+            for change in network.addresses.iter().take(10) {
+                println!("  {}: {} -> {}", change.path, change.before, change.after);
+            }
+            if network.addresses.len() > 10 {
+                println!("  ... and {} more", network.addresses.len() - 10);
+            }
+
+            if let Some(patches) = patches {
+                let root = exe_patch_root(&patches)?;
+                let image = PeImage::new(&executable)?;
+                let plan = plan_patches(&image, &load_patches(&root)?)?;
+                print!("{}", describe_plan(&plan));
+            }
+        }
+
+        Command::PatchApply {
+            stock,
+            out,
+            port,
+            patches,
+            copy,
+            steam_library_confirmed,
+            local_registration,
+        } => {
+            let endpoint = local_endpoint(port)?;
+            assert_writable_copy(&stock, &out, steam_library_confirmed)?;
+
+            let exe_patches = match &patches {
+                Some(root) => Some(exe_patch_root(root)?),
+                None => None,
+            };
+            let build = build_game_copy(GameCopyInputs {
+                stock: read_stock_game_files(&stock)?,
+                endpoint,
+                exe_patches: exe_patches.as_deref(),
+                local_registration,
+            })?;
+
+            if let Some(plan) = &build.exe_plan {
+                let blocking = blocking_failures(&plan.failures);
+                if !blocking.is_empty() {
+                    let mut message =
+                        String::from("essential patches are unavailable, so nothing was written:");
+                    for failure in &blocking {
+                        message.push_str(&format!("\n  {}: {}", failure.patch_id, failure.reason));
+                    }
+                    return Err(message.into());
+                }
+            }
+
+            let method = if copy {
+                CopyMethod::Copy
+            } else {
+                CopyMethod::HardLink
+            };
+            println!(
+                "copying {} to {} ({})...",
+                stock.display(),
+                out.display(),
+                if copy { "bytes" } else { "hard links" }
+            );
+            let mut progress = Progress::default();
+            let stats = copy_game(&stock, &out, method, &mut |bytes, files| {
+                progress.report(bytes, files);
+            })?;
+
+            let written = write_game_copy(&out, &build.files)?;
+            println!(
+                "copied {} file(s), {:.1} GiB: {} shared, {} copied",
+                stats.files,
+                gib(stats.bytes),
+                stats.linked,
+                stats.copied
+            );
+            println!(
+                "network environments: {}",
+                build.char_pack.network.environments.join(", ")
+            );
+            println!(
+                "server addresses rewritten: {}",
+                build.char_pack.network.addresses.len()
+            );
+            println!(
+                "engine addresses rewritten: {}",
+                build.engine_addresses.len()
+            );
+            match &build.exe_description {
+                Some(description) => println!("executable:\n{description}"),
+                None => println!("executable: unchanged (no --patches)"),
+            }
+            for path in &written {
+                println!("wrote {}", path.display());
+            }
+            println!(
+                "offline copy ready: {} (main pack {}, executable {})",
+                out.display(),
+                MAIN_PACK,
+                EXECUTABLE
+            );
+        }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Progress {
+    last_files: u64,
+}
+
+impl Progress {
+    fn report(&mut self, bytes: u64, files: u64) {
+        if files == 1 || files - self.last_files >= 2000 {
+            self.last_files = files;
+            println!("  {files} file(s), {:.1} GiB", gib(bytes));
+        }
+    }
+}
+
+fn gib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+}
+
+fn exe_patch_root(patches: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let root = patches.join("exe");
+    if !root.is_dir() {
+        return Err(format!("the patch set has no exe folder: {}", root.display()).into());
+    }
+    Ok(root)
 }
 
 /// Join an archive path under `base`, rejecting absolute paths, `..`, and backslashes so a

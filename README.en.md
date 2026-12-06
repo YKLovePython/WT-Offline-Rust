@@ -19,13 +19,17 @@ plus `wtools`, a command-line toolkit for War Thunder's offline data files.
 | `wt-blk` | `packages/blk` | ✅ binary BLK read/write, shared names, text output, GUIDs |
 | `wt-vromfs` | `packages/vromfs` | ✅ container (zstd + XOR + MD5), image tables (SHA-1), read/write |
 | `wt-jsonc` | `packages/jsonc` | ✅ JSON with comments |
-| `wtools` | new CLI | ✅ list, extract, patch packs; BLK to text; GUIDs |
+| `wt-exepatch` | `packages/exepatch` | ✅ PE32+ parsing, signature/string-ref locating, plan and write |
+| `wt-patcher` | `packages/patcher` | ✅ address rewriting, pack edits, hard-link copies; GUI patches pending |
+| `wtools` | new CLI | ✅ list, extract, patch packs; BLK text; GUIDs; offline copy |
 | `wt-server` | `apps/server` | ⏳ not started, see [roadmap](docs/ROADMAP.md) |
 | `wt-launcher` | `apps/launcher` | ⏳ planned as a Tauri app instead of Electron |
 | `wto-net` | `native/wto-net` | ⏳ not started (C hook DLL, low priority) |
 
-**This does not start an offline match yet.** This release is the tested foundation the
-server and patcher will be built on.
+**This does not start an offline match yet.** It can build a game copy pointed at a local
+server, but the server, GUI script patches, and the network hook are still on the
+[roadmap](docs/ROADMAP.md). The repository ships no patch definitions or game files; point
+`--patches` at your own patch set when you have one.
 
 ## Install
 
@@ -78,6 +82,29 @@ wtools jsonc tuning/default.jsonc
 wtools guid wto_pack_mig_15
 ```
 
+### Offline copy and patches
+
+```powershell
+# Read-only preview: game version, addresses that would be rewritten, patch plan
+wtools patch-check "C:\Program Files (x86)\Steam\steamapps\common\War Thunder"
+
+# Build the offline copy and rewrite server addresses in char/aces packs.
+# Hard links by default, so the 95 GB is not copied again; only the rebuilt packs
+# (and optionally aces.exe) become private files.
+wtools patch-apply "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
+  "D:\WT-Offline" --port 47115
+
+# With your own patch set (a folder containing exe/), also patch aces.exe
+wtools patch-apply "...\War Thunder" "D:\WT-Offline" --patches .\patches
+
+# Only make a hard-link copy, change nothing; use --copy across volumes
+wtools game-copy "...\War Thunder" "D:\WT-Copy"
+```
+
+Writing into a Steam library needs `--steam-library-confirmed`, which protects the online
+client. Player data folders (`.game_logs`, `cache`, `replays`, `screenshots`,
+`usermissions`) are skipped.
+
 `wtools --help` lists everything.
 
 ## Build and test
@@ -111,8 +138,10 @@ cargo test --workspace
 
 With the variable set, `crates/wtools/tests/real_data.rs` extracts `char.vromfs.bin`,
 reads `config/network.blk` through the shared name map, re-encodes it as a self-contained
-BLK, reads it back, and compares every file after repacking a pack. Without it the tests
-skip, so CI needs no game files.
+BLK, reads it back, and compares every file after repacking a pack.
+`crates/wt-patcher/tests/real_data.rs` additionally rewrites the real `char` and `aces`
+packs and confirms a second rewrite changes no address. Without it the tests skip, so CI
+needs no game files.
 
 ## Performance expectations
 
