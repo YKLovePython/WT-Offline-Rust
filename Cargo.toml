@@ -14,7 +14,7 @@ license = "AGPL-3.0-or-later"
 rust-version = "1.75"
 
 [workspace.dependencies]
-zstd = "0.13"
+zstd = "0.14"
 sha1 = "0.10"
 md-5 = "0.10"
 serde = { version = "1", features = ["derive"] }
