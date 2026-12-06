@@ -1,0 +1,51 @@
+# Roadmap
+
+The upstream project is a Node.js server, an Electron launcher, a C hook DLL, and a set of
+TypeScript format packages. This port replaces them one layer at a time, bottom-up.
+
+## Phase 0 — foundation (this repository, started)
+
+- [x] `wt-blk`: binary BLK decode/encode, shared name map, text output, GUIDs
+- [x] `wt-vromfs`: container, zstd + XOR, image table, read/write
+- [x] `wt-jsonc`: JSON with comments
+- [x] `wtools`: list/extract/put vromfs, BLK to text, JSONC, GUID
+- [ ] CI on Linux/Windows/macOS and tagged release binaries
+
+## Phase 1 — patcher
+
+Port `packages/patcher`, `packages/exepatch` and `packages/vromfs` usage:
+
+- address rewriting in `config/network.blk` and `config/settings.blk`
+- GUI script patches
+- PE image parsing and signature-based exe patches
+- **incremental / hard-link game copy** so users do not need a second 95 GB copy
+
+## Phase 2 — server core
+
+Port the protocol-independent parts of `apps/server` first:
+
+- transport routing (binary, IRC, TLS, HTTP/WebSocket)
+- login (yuplay2), char binary protocol, session crypto
+- save store with atomic writes
+
+Then the rules layer (research, economy, crews, items, squadrons, battles), module by
+module, behind the same interfaces.
+
+## Phase 3 — launcher
+
+Replace Electron with a Tauri app (or a plain native GUI):
+
+- small binary, low RAM, fast cold start
+- install wizard, patch check, save management, diagnostics
+
+## Phase 4 — packaging
+
+- signed release binaries
+- reproducible builds
+- upgrade path from the upstream launcher's save directory
+
+## Non-goals
+
+- Rewriting the game client or the renderer (closed source, GPU-bound).
+- Online play or anti-cheat bypass.
+- Bundling game data.

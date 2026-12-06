@@ -1,0 +1,11 @@
+[package]
+name = "wt-jsonc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "JSON with comments, the format of WT-Offline tuning and patch definitions"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

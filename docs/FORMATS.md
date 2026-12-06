@@ -1,0 +1,129 @@
+# 数据格式说明
+
+这里是 `wt-blk` 与 `wt-vromfs` 实现的格式摘要，方便审查移植是否正确，也方便其他语言
+的实现者对照。所有多字节整数都是小端。
+
+## BLK（Dagor DataBlock）
+
+BLK 有两种形态：文本和二进制。本项目只读二进制、写二进制，文本只用于输出给人看。
+
+### 头部
+
+第一个字节是格式标签：
+
+| 值 | 含义 |
+|---|---|
+| 1 | 自包含，后接未压缩的 dump |
+| 2 | 3 字节压缩长度 + zstd(自包含文档，含标签) |
+| 3 | 名字来自数据包的共享名表，后接未压缩 dump |
+| 4 | 同 3，dump 用 zstd 压缩到文件末尾 |
+| 5 | 同 4，但使用数据包的 zstd 字典 |
+| 6 | 自包含，块记录带显式参数偏移（deduplicated） |
+| 其他 | 文本 BLK，本项目不支持 |
+
+### dump 布局
+
+```text
+name table
+varUint blockCount
+varUint paramCount
+varUint complexSize
+complex data
+param records      paramCount * 8 字节
+block records      blockCount 条，广度优先，第 0 条是根
+```
+
+名字表：
+
+```text
+varUint count
+varUint 名字区字节数        (count > 0 时)
+每个名字 UTF-8 + NUL
+```
+
+名字索引先数共享名表，再数本文档自己的名字。非法 UTF-8 按原始字节保留。
+
+参数记录 8 字节：
+
+```text
+u32 header = (typeId << 24) | (nameIndex & 0xFFFFFF)
+u32 value
+```
+
+类型 id：
+
+| id | 类型 | 大小 | 存储 |
+|---|---|---|---|
+| 1 | string | - | 复杂区偏移，或高位置 1 的名表索引 |
+| 2 | int | 4 | 内联 |
+| 3 | real (f32) | 4 | 内联 |
+| 4 | point2 (2×f32) | 8 | 复杂区 |
+| 5 | point3 (3×f32) | 12 | 复杂区 |
+| 6 | point4 (4×f32) | 16 | 复杂区 |
+| 7 | ipoint2 | 8 | 复杂区 |
+| 8 | ipoint3 | 12 | 复杂区 |
+| 9 | bool | 1 | 内联 |
+| 10 | color (0xAARRGGBB) | 4 | 内联 |
+| 11 | matrix (12×f32) | 48 | 复杂区 |
+| 12 | int64 | 8 | 复杂区 |
+| 13 | ipoint4 | 16 | 复杂区 |
+
+块记录：
+
+```text
+varUint nameIndex + 1      0 表示根
+varUint 参数数
+varUint 子块数
+varUint 第一个子块        子块数 != 0 时
+varUint 第一个参数        仅 deduplicated 且参数数 != 0 时
+```
+
+编码时：字符串先进复杂区，对齐到 4 字节后放其他大值；块按广度优先写。
+
+## vromfs（`.vromfs.bin`）
+
+### 容器
+
+```text
+0x00  16 字节头:
+      magic      "VRFs" 或 "VRFx"
+      platform   4 字节，例如 "win6"
+      u32        解压后大小
+      u32        packed = (packType << 26) | packedSize
+0x10  仅 VRFx: 8 字节扩展头: u16 size(=8), u16 flags, 4 字节 version
+       payload   zstd(经 XOR 混淆) 或原样
+       16 字节   MD5(解压后的镜像)，packType=0x10 时没有
+       0 或 256 字节签名
+```
+
+packType：`0x10` = zstd 无校验，`0x20` = 不压缩，`0x30` = zstd。
+
+payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或；长度 ≥ 32 时，最后
+一个 4 字节边界往前 16 字节再与逆序的同一组字异或。操作自逆。
+
+### 镜像
+
+所有块按 16 字节对齐。
+
+```text
+0x00  u32 名字偏移表位置
+0x04  u32 文件数
+0x10  u32 数据表位置
+0x14  u32 文件数（必须与 0x04 相同）
+0x20  仅名字偏移 == 0x30 时: u64 end, u64 digestsBegin
+      名字偏移表   count × u64，指向 NUL 结尾的路径
+      名字
+      数据表       count × 16 字节: u32 dataOffset, u32 size, 8 字节填充
+      SHA-1 摘要    count × 20 字节（digestsBegin != 0 时）
+      文件数据
+```
+
+- 路径按 UTF-8 字节序排序；共享名表 `nm` 在文件里存成 `\xff?nm`，排最后。
+- `nm` 文件本身是共享名表：8 字节哈希 + 32 字节字典 id（全 0 表示没有字典）+ zstd 名表。
+- 超出范围的偏移必须拒绝，不能 panic，也不能写到输出目录之外。
+
+## 安全边界
+
+- 解析器对长度、偏移、计数都做检查；失败返回错误，不 panic。
+- `wtools vromfs-extract` 拒绝绝对路径、`..` 和反斜杠。
+- 不执行任何文件内容，不联网。

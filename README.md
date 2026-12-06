@@ -1,0 +1,154 @@
+# rustWT
+
+用 Rust 重写 [WT-Offline](https://github.com/10086-chinesemove/WT-Offline) 的底层数据格式层，
+并提供可直接使用的命令行工具 `wtools`。
+
+> 目标不是"让战雷本体变快"——客户端仍是闭源的 Dagor 引擎。Rust 重写带来的是：
+> 本地服务器/启动器启动更快、内存更省、打补丁和解析数据更快、跨平台可构建。
+
+## 现在能用什么
+
+| 组件 | 对应上游 | 状态 |
+|---|---|---|
+| `wt-blk` | `packages/blk` | ✅ 二进制 BLK 读写、共享名表、文本输出、GUID |
+| `wt-vromfs` | `packages/vromfs` | ✅ 容器、zstd + XOR、镜像文件表、读写 |
+| `wt-jsonc` | `packages/jsonc` | ✅ 带注释 JSON |
+| `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID |
+| `wt-server` | `apps/server` | ⏳ 未开始（见 [路线图](docs/ROADMAP.md)） |
+| `wt-launcher` | `apps/launcher` | ⏳ 未开始（计划用 Tauri 替代 Electron） |
+| `wto-net` | `native/wto-net` | ⏳ 未开始（C 的 Hook DLL，优先级低） |
+
+**目前还不能直接启动离线对战。** 这一版交付的是可测试、可复用的地基和工具，服务器会按
+[路线图](docs/ROADMAP.md) 分阶段迁移。
+
+## 安装
+
+### 下载预编译版
+
+到 GitHub Releases 下载对应平台：
+
+- `wtools-windows-x86_64.zip`
+- `wtools-linux-x86_64.tar.gz`
+- `wtools-macos-arm64.tar.gz`
+
+解压后把 `wtools`（Windows 是 `wtools.exe`）放进 `PATH` 即可。
+
+### 从源码安装
+
+```bash
+git clone <this-repo>
+cd rustWT
+cargo install --path crates/wtools
+```
+
+要求 Rust 1.75+。Windows 还需要链接器：Visual Studio Build Tools（MSVC）或 MinGW-w64。
+
+## 用法
+
+所有命令都只处理你本机已有的文件，不会联网，也不包含任何游戏文件。
+
+```bash
+# 看一个数据包里有哪些文件
+wtools vromfs-list "char.vromfs.bin"
+
+# 全部解包（会拒绝 ../、绝对路径和反斜杠，防止路径穿越）
+wtools vromfs-extract "char.vromfs.bin" -o char/
+
+# 把一个二进制 BLK 转成可读文本；共享名表用包里的 nm
+wtools blk-text char/config/network.blk --shared char/nm
+
+# 把带共享名表/压缩的 BLK 规范化为自包含二进制（打补丁、验证读写用）
+wtools blk-reencode char/config/network.blk --shared char/nm -o network.blk
+
+# 替换包里的一个文件，输出新包（也可 -o 指回原文件）
+wtools vromfs-put "char.vromfs.bin" config/network.blk patched-network.blk \
+  -o "char.patched.vromfs.bin"
+
+# 带注释 JSON 转标准 JSON
+wtools jsonc tuning/default.jsonc
+
+# 计算离线礼包的确定性 GUID
+wtools guid wto_pack_mig_15
+```
+
+`wtools --help` 查看全部命令。
+
+## 构建与测试
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p wtools
+```
+
+Windows 上如果没装 Visual Studio，可以用轻量的 MinGW/GNU 方案：
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu
+# 另需安装 MinGW-w64（例如 WinLibs）并加入 PATH
+cargo +stable-x86_64-pc-windows-gnu test
+```
+
+CI 会在 Ubuntu / Windows / macOS 上跑格式检查、Clippy、测试和 release 构建；
+打 `v*` tag 会自动生成三平台二进制并上传到 Release。
+
+### 用真实游戏数据验证
+
+仓库不含游戏文件。想在本机验证解析器，把游戏目录告诉测试：
+
+```powershell
+$env:WT_GAME_DIR = "C:\Program Files (x86)\Steam\steamapps\common\War Thunder"
+cargo test --workspace
+```
+
+设了变量时，`crates/wtools/tests/real_data.rs` 会解包 `char.vromfs.bin`、用 `nm`
+读 `config/network.blk`、把它重编码成自包含 BLK 再读回，并把整个包改包后逐字节比对；
+没设就自动跳过，CI 不需要游戏。
+
+## 目录结构
+
+```text
+crates/
+  wt-blk/      BLK 格式（模型、二进制编解码、名表、文本输出、GUID）
+  wt-vromfs/   .vromfs.bin 容器与镜像（zstd、XOR、MD5/SHA-1）
+  wt-jsonc/    带注释 JSON
+  wtools/      命令行入口
+docs/ROADMAP.md
+.github/workflows/  CI 与 Release
+```
+
+每个 crate 都对应上游一个 TypeScript 包，方便对照审查。
+
+## 性能预期（说实话）
+
+| 场景 | Rust 重写后 |
+|---|---|
+| 游戏本体启动 / 帧率 | ❌ 基本不变，瓶颈在闭源客户端、资源解包、着色器编译和 GPU |
+| 本地服务器启动、常驻内存 | ✅ 明显更好（原生二进制毫秒级启动，无 Node/Electron 开销） |
+| 解包、打补丁、解析 BLK | ✅ 更快，且可并行 / mmap |
+| 启动器体积与内存 | ✅ Tauri 方案比 Electron 小一个数量级 |
+| 大量 AI / 对局结算 | ✅ Node 单线程事件循环的 CPU 瓶颈会消失 |
+
+如果目标是"游戏启动更快"，先查登录超时、磁盘和着色器缓存，比换语言有效。
+
+## 硬件说明
+
+- **写代码 / 编译**：8 GB 内存够用，4 核以上更舒服。
+- **跑重写后的服务器 + 启动器**：几十 MB 到几百 MB。
+- **真正跑离线对战**：战雷客户端官方推荐 16 GB 内存；磁盘需要原版游戏（约 95 GB）
+  外加一份打了补丁的副本。后续计划做增量/硬链接副本，避免再复制一整份。
+- **本项目的工具本身**：不复制游戏，只读写指定文件。
+
+## 许可与法律
+
+- 本项目是 WT-Offline 的衍生作品，按 **AGPL-3.0-or-later** 发布，见 [`LICENSE`](LICENSE)
+  与 [`NOTICE.md`](NOTICE.md)。
+- 仓库**不包含**任何游戏文件、资源、exe 或抓包数据。
+- 仅用于离线单机研究。不要连接 Gaijin 官方服务器，不要绕过或干扰反作弊。
+- 你需要拥有正版《战争雷霆》才能处理它的文件。
+
+## 参与
+
+见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。欢迎按 [`docs/ROADMAP.md`](docs/ROADMAP.md)
+认领模块；每个解析器/写入器都需要 round-trip 测试。

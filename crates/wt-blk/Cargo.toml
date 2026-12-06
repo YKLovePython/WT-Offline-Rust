@@ -1,0 +1,11 @@
+[package]
+name = "wt-blk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Dagor Engine BLK data format reader/writer, ported from WT-Offline"
+
+[dependencies]
+zstd.workspace = true
+sha1.workspace = true
