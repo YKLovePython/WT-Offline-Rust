@@ -1,0 +1,14 @@
+# Normalise endings in the repository, not in the working tree.
+* text=auto eol=lf
+
+# Binary data must never be converted.
+*.bin binary
+*.vromfs binary
+*.png binary
+*.zip binary
+*.tar.gz binary
+
+# GitHub Actions and Cargo treat these as text.
+*.yml text
+*.toml text
+*.rs text
