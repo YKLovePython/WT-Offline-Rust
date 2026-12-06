@@ -5,6 +5,9 @@
 
 简体中文 · [English](README.en.md)
 
+[![CI](https://github.com/YKLovePython/WT-Offline-Rust/actions/workflows/ci.yml/badge.svg)](https://github.com/YKLovePython/WT-Offline-Rust/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/YKLovePython/WT-Offline-Rust)](https://github.com/YKLovePython/WT-Offline-Rust/releases)
+
 > 目标不是"让战雷本体变快"——客户端仍是闭源的 Dagor 引擎。Rust 重写带来的是：
 > 本地服务器/启动器启动更快、内存更省、打补丁和解析数据更快、跨平台可构建。
 

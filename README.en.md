@@ -5,6 +5,9 @@ plus `wtools`, a command-line toolkit for War Thunder's offline data files.
 
 [简体中文](README.md) · English
 
+[![CI](https://github.com/YKLovePython/WT-Offline-Rust/actions/workflows/ci.yml/badge.svg)](https://github.com/YKLovePython/WT-Offline-Rust/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/YKLovePython/WT-Offline-Rust)](https://github.com/YKLovePython/WT-Offline-Rust/releases)
+
 > The goal is **not** to make the game client faster — `aces.exe` and the Dagor engine are
 > closed source and GPU-bound. What gets faster is everything around it: the local server,
 > the launcher, data unpacking, patching, and BLK parsing.
