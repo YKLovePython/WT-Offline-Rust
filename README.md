@@ -3,6 +3,8 @@
 用 Rust 重写 [WT-Offline](https://github.com/10086-chinesemove/WT-Offline) 的底层数据格式层，
 并提供可直接使用的命令行工具 `wtools`。
 
+简体中文 · [English](README.en.md)
+
 > 目标不是"让战雷本体变快"——客户端仍是闭源的 Dagor 引擎。Rust 重写带来的是：
 > 本地服务器/启动器启动更快、内存更省、打补丁和解析数据更快、跨平台可构建。
 
@@ -41,7 +43,7 @@ cd rustWT
 cargo install --path crates/wtools
 ```
 
-要求 Rust 1.75+。Windows 还需要链接器：Visual Studio Build Tools（MSVC）或 MinGW-w64。
+要求 Rust 1.85+。Windows 还需要链接器：Visual Studio Build Tools（MSVC）或 MinGW-w64。
 
 ## 用法
 
