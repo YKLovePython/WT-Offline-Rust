@@ -1,0 +1,82 @@
+:root {
+  color-scheme: dark;
+  --bg: #14171c;
+  --panel: #1d222a;
+  --edge: #343c48;
+  --text: #e8ecf1;
+  --muted: #9aa7b6;
+  --accent: #d8a24a;
+  --accent-text: #1a1408;
+  --ok: #57c785;
+  --err: #ef6b6b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, "Segoe UI", sans-serif;
+}
+
+main {
+  padding: 24px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+
+label span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+input {
+  padding: 9px 11px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: #101318;
+  color: var(--text);
+  font: inherit;
+}
+
+input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button {
+  padding: 9px 18px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.notice {
+  margin-top: 14px;
+  color: var(--muted);
+}
+
+.notice.ok {
+  color: var(--ok);
+}
+
+.notice.err {
+  color: var(--err);
+}

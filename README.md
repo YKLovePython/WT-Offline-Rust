@@ -20,14 +20,14 @@
 | `wt-jsonc` | `packages/jsonc` | ✅ 带注释 JSON |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ 解析、特征码/字符串引用定位、补丁计划与写入 |
 | `wt-patcher` | `packages/patcher` | ✅ 地址重写、GUI 脚本、功能开关、科技树、贴花占位、商店礼包、硬链接副本 |
-| `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID、离线副本 |
-| `wt-server` | `apps/server` | ⏳ 未开始（见 [路线图](docs/ROADMAP.md)） |
+| `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID、离线副本、本地服务器 |
+| `wt-server` | `apps/server` | 🚧 单端口 HTTP/TLS、账号、登录、注册已可用；char 动作与存档待迁移 |
 | `wt-launcher` | `apps/launcher` | ⏳ 未开始（计划用 Tauri 替代 Electron） |
 | `wto-net` | `native/wto-net` | ⏳ 未开始（C 的 Hook DLL，优先级低） |
 
-**目前还不能直接启动离线对战。** 这一版已经能生成“指向本地服务器”的离线副本，但本地
-服务器和网络 Hook 仍按 [路线图](docs/ROADMAP.md) 分阶段迁移。仓库不包含任何补丁定义或
-游戏文件；需要时用 `--patches` 指向你自己的补丁集。
+**目前还不能直接启动离线对战。** 这一版能生成“指向本地服务器”的离线副本，服务器也能完成
+注册和登录握手，但角色数据、存档和战斗逻辑仍按 [路线图](docs/ROADMAP.md) 分阶段迁移。
+仓库不包含任何补丁定义或游戏文件；需要时用 `--patches` 指向你自己的补丁集。
 
 ## 安装
 
@@ -117,6 +117,23 @@ wtools game-copy "...\War Thunder" "D:\WT-Copy"
 跳过 `.game_logs`、`cache`、`replays`、`screenshots`、`usermissions` 等玩家数据目录。
 
 `wtools --help` 查看全部命令。
+
+### 本地服务器（第一阶段）
+
+```powershell
+# 启动服务器；端口要和 patch-apply 写入的一致
+wtools serve --data D:\WT-Data --port 47115
+
+# 也可以在命令行直接建账号（不加 --password 时从标准输入读取）
+wtools account-add --data D:\WT-Data player Player
+```
+
+启动后浏览器打开 `http://127.0.0.1:47115/register` 注册账号。账号保存在
+`D:\WT-Data\accounts.json`，TLS 证书在首次启动时生成到 `D:\WT-Data\tls\`（只出示给游戏，
+不装进系统证书库）。`--verbose` 会打印每个请求。
+
+目前服务器能回答健康检查、注册、登录（yuplay2 的 session token + JWT）和任意 char 动作的
+空 BLK；角色、存档、商店和战斗逻辑在后续阶段迁移。
 
 ## 构建与测试
 

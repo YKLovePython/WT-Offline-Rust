@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create a local account</title>
+  <link rel="stylesheet" href="/_wto/ui/common.css">
+  <link rel="stylesheet" href="/_wto/ui/register.css">
+  <script src="/_wto/ui/register.js" defer></script>
+</head>
+<body>
+  <main>
+    <section class="card registration">
+      <h1 data-text="title">Create a local account</h1>
+      <form id="register" method="post" action="/_wto/register">
+        <label><span data-text="login">Login</span><input name="login" autocomplete="username" required></label>
+        <label><span data-text="password">Password</span><input name="password" type="password" autocomplete="new-password" required></label>
+        <label><span data-text="confirm">Confirm password</span><input name="confirmation" type="password" autocomplete="new-password" required></label>
+        <label><span data-text="nick">Nickname</span><input name="nick" autocomplete="nickname" required></label>
+        <button class="buy" type="submit" data-text="create">Create account</button>
+      </form>
+      <p id="result" class="notice" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>

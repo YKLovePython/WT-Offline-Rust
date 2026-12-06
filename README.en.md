@@ -21,15 +21,15 @@ plus `wtools`, a command-line toolkit for War Thunder's offline data files.
 | `wt-jsonc` | `packages/jsonc` | ✅ JSON with comments |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ parsing, signature/string-ref locating, plan and write |
 | `wt-patcher` | `packages/patcher` | ✅ addresses, GUI scripts, feature flags, tech tree, decals, store bundles, hard-link copies |
-| `wtools` | new CLI | ✅ list, extract, patch packs; BLK text; GUIDs; offline copy |
-| `wt-server` | `apps/server` | ⏳ not started, see [roadmap](docs/ROADMAP.md) |
+| `wtools` | new CLI | ✅ list, extract, patch packs; BLK text; GUIDs; offline copy; serve |
+| `wt-server` | `apps/server` | 🚧 HTTP/TLS port, accounts, sign-in and registration; char actions and saves pending |
 | `wt-launcher` | `apps/launcher` | ⏳ planned as a Tauri app instead of Electron |
 | `wto-net` | `native/wto-net` | ⏳ not started (C hook DLL, low priority) |
 
-**This does not start an offline match yet.** It can build a game copy pointed at a local
-server, but the server and the network hook are still on the [roadmap](docs/ROADMAP.md).
-The repository ships no patch definitions or game files; point `--patches` at your own
-patch set when you have one.
+**This does not start an offline match yet.** It builds a game copy pointed at a local
+server, and the server now completes registration and the sign-in handshake, but profiles,
+saves and battle logic are still on the [roadmap](docs/ROADMAP.md). The repository ships no
+patch definitions or game files; point `--patches` at your own patch set when you have one.
 
 ## Install
 
@@ -126,6 +126,25 @@ client. Player data folders (`.game_logs`, `cache`, `replays`, `screenshots`,
 `usermissions`) are skipped.
 
 `wtools --help` lists everything.
+
+### Local server (first step)
+
+```powershell
+# Start the server; the port must match the one patch-apply wrote into the copy
+wtools serve --data D:\WT-Data --port 47115
+
+# Or create an account from the command line (reads the password from stdin without --password)
+wtools account-add --data D:\WT-Data player Player
+```
+
+Open `http://127.0.0.1:47115/register` in a browser to create an account. Accounts are kept
+in `D:\WT-Data\accounts.json`; the TLS certificate is made on first start under
+`D:\WT-Data\tls\` and is only ever shown to the game, never installed system-wide.
+`--verbose` prints every request.
+
+The server answers the health check, registration, yuplay2 sign-in (session token plus JWT)
+and every char action with an empty BLK. Profiles, saves, the store and battles come in
+later steps.
 
 ## Build and test
 

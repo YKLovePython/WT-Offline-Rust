@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Phase 1 patcher
+## Unreleased — patcher and server core
 
 ### Added
 
@@ -19,8 +19,16 @@
   hard-linked stock file is never changed.
 - `wtools`: `game-copy`, `patch-check`, `patch-apply`. Patch definitions are not bundled;
   `--patches` points at a patch set the user supplies, with `exe/` and/or `gui/`.
+- `wt-server`: one loopback port that speaks plain HTTP and TLS (self-signed certificate
+  made on first start), local accounts in `accounts.json` with scrypt hashes and atomic
+  writes, yuplay2 sign-in answers (session token plus HS256 JWT), the local registration
+  page and endpoint, and a char service that answers unknown actions with an empty BLK.
+  Runs on `ring` + `rustls`, so the Windows GNU build needs no OpenSSL.
+- `wtools`: `serve` starts the local server, `account-add` creates an account from the
+  command line.
 - Synthetic PE tests for locating, captures, fixups and verified writes, plus opt-in
-  real-data tests that rewrite the stock `char` and `aces` packs.
+  real-data tests that rewrite the stock `char` and `aces` packs. Server tests cover the
+  HTTP parser, account store, sign-in, registration checks and a full TLS request.
 
 ### Security
 

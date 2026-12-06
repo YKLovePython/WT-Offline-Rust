@@ -28,9 +28,13 @@ Port `packages/patcher`, `packages/exepatch` and `packages/vromfs` usage:
 
 Port the protocol-independent parts of `apps/server` first:
 
-- transport routing (binary, IRC, TLS, HTTP/WebSocket)
-- login (yuplay2), char binary protocol, session crypto
-- save store with atomic writes
+- [x] one loopback port with protocol sniffing (TLS -> HTTP; matching and IRC stubs)
+- [x] TLS certificate made on first start and kept in the data folder
+- [x] local accounts (`accounts.json`, scrypt password hashes, atomic writes)
+- [x] yuplay2 sign-in (session token and HS256 JWT) and the registration page
+- [x] char service skeleton: unknown actions answer an empty BLK so the client continues
+- [ ] char actions and the save store (`save.blk`, research, economy, crews, items)
+- [ ] matching protocol, chat (IRC), battles and the web store pages
 
 Then the rules layer (research, economy, crews, items, squadrons, battles), module by
 module, behind the same interfaces.

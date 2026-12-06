@@ -6,6 +6,7 @@ members = [
     "crates/wt-jsonc",
     "crates/wt-exepatch",
     "crates/wt-patcher",
+    "crates/wt-server",
     "crates/wtools",
 ]
 
@@ -26,5 +27,4 @@ clap = { version = "4", features = ["derive"] }
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "abort"
 strip = true

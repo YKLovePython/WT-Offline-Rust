@@ -16,6 +16,7 @@ use wt_patcher::{
     inspect_char_pack, local_endpoint, read_stock_game_files, rebuild_gui_pack, write_game_copy,
     CopyMethod, GameCopyInputs, CHAR_PACK, EXECUTABLE, GUI_PACK, MAIN_PACK,
 };
+use wt_server::{start_server, AccountStore, RegistrationResult, ServerOptions};
 use wt_vromfs::{put_file, read_archive, write_archive};
 
 #[derive(Parser)]
@@ -160,6 +161,40 @@ enum Command {
         /// A multi-vehicle pack the local server sells (repeatable).
         #[arg(long = "multi-vehicle-pack")]
         multi_vehicle_packs: Vec<String>,
+    },
+
+    /// Run the local server the offline game copy talks to.
+    ///
+    /// The port must match the one `patch-apply` wrote into the game copy. Accounts and the
+    /// TLS certificate are kept in the data folder; the first account is made on the page
+    /// `http://127.0.0.1:<port>/register` or with `wtools account-add`.
+    Serve {
+        /// The player's game folder (profiles are read from it in a later step).
+        #[arg(long)]
+        game: Option<PathBuf>,
+        /// Accounts and TLS certificate folder.
+        #[arg(long, default_value = "wto-data")]
+        data: PathBuf,
+        /// Port the offline game copy was built with.
+        #[arg(long, default_value_t = 47115)]
+        port: u16,
+        /// Print every request the server answers.
+        #[arg(long)]
+        verbose: bool,
+    },
+
+    /// Create a local account without opening the registration page.
+    AccountAdd {
+        /// Accounts folder (the same --data folder the server uses).
+        #[arg(long, default_value = "wto-data")]
+        data: PathBuf,
+        /// What the player types into the login window.
+        login: String,
+        /// The nickname shown in game (up to 16 characters).
+        nick: String,
+        /// Password; read from standard input when omitted.
+        #[arg(long)]
+        password: Option<String>,
     },
 }
 
@@ -503,6 +538,65 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 MAIN_PACK,
                 EXECUTABLE
             );
+        }
+
+        Command::Serve {
+            game,
+            data,
+            port,
+            verbose,
+        } => {
+            let server = start_server(ServerOptions {
+                data_folder: data.clone(),
+                game_folder: game,
+                port,
+                log_requests: verbose,
+            })?;
+            let address = server.local_addr();
+            println!("local server listening on {address}");
+            println!("registration page: http://{address}/register");
+            println!("data folder: {}", data.display());
+            println!("press Ctrl+C to stop");
+            loop {
+                std::thread::park();
+            }
+        }
+
+        Command::AccountAdd {
+            data,
+            login,
+            nick,
+            password,
+        } => {
+            let password = match password {
+                Some(password) => password,
+                None => {
+                    print!("password for {login}: ");
+                    io::Write::flush(&mut io::stdout())?;
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim_end_matches(['\r', '\n']).to_string()
+                }
+            };
+            let store = AccountStore::load(&data)?;
+            match store.register(&login, &password, &nick)? {
+                RegistrationResult::Registered(account) => println!(
+                    "account {} created: user id {}, nick {}",
+                    account.login, account.user_id, account.nick
+                ),
+                RegistrationResult::AlreadyRegistered => {
+                    return Err(format!("account {login} already exists").into());
+                }
+                RegistrationResult::InvalidLogin => {
+                    return Err("the login must not be empty or contain spaces".into());
+                }
+                RegistrationResult::InvalidPassword => {
+                    return Err("the password must not be empty".into());
+                }
+                RegistrationResult::InvalidNick => {
+                    return Err("the nickname must be 1 to 16 characters".into());
+                }
+            }
         }
     }
     Ok(())

@@ -16,5 +16,6 @@ wt-vromfs = { path = "../wt-vromfs" }
 wt-jsonc = { path = "../wt-jsonc" }
 wt-exepatch = { path = "../wt-exepatch" }
 wt-patcher = { path = "../wt-patcher" }
+wt-server = { path = "../wt-server" }
 clap.workspace = true
 serde_json.workspace = true

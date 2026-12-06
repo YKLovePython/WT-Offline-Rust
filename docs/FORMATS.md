@@ -173,6 +173,25 @@ payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或�
 `DDSx`、fourcc `DXT5`、宽高、mip 层数、DXT5 内存大小。客户端只有在贴图没有注册时才读它，
 正常情况下 `lod0` 已经解析到客户端自带的 `star*` / `panther*`。
 
+## 本地服务器数据（`wt-server`）
+
+数据文件夹里：
+
+| 路径 | 内容 |
+|---|---|
+| `accounts.json` | `formatVersion`、`nextUserId`、`accounts[]`；每个账号有 `login`、`userId`、`nick`、`passwordHash`、`created` |
+| `tls/server.crt`、`tls/server.key` | 首次启动生成的 ECDSA P-256 自签名证书（PEM），只给游戏看 |
+
+`passwordHash` 是 `scrypt$<16 字节 salt 的 hex>$<32 字节 hash 的 hex>`，参数 N=2^14、r=8、p=1。
+账号文件先写临时文件再替换，避免半写状态。
+
+网络端口上按首字节分流：`0x16` 是 TLS，解密后按 HTTP 处理；首字节 `1` 是 matching 二进制包；
+`PASS`/`NICK`/`USER`/`CAP`/`PING`/`QUIT` 开头是 IRC；其余按 HTTP。目前 matching 和 IRC 尚未实现，
+连接会被关闭。HTTP 请求若第一个路径段是 Gaijin 域名或 IPv4，就把它当作原始主机名，其余路径
+才是服务路径（`/char-lw-….warthunder.com/char` -> 主机 `char-lw-….warthunder.com`，路径 `/char`）。
+
+char 服务的应答以 `i`（不压缩）开头，后面是二进制 BLK；未知动作返回空 BLK。
+
 ## 安全边界
 
 - 解析器对长度、偏移、计数都做检查；失败返回错误，不 panic。

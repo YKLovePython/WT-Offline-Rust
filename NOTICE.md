@@ -8,6 +8,9 @@ This project is a Rust port of the data-format layer of **WT-Offline**:
 
 The port keeps the same license (AGPL-3.0-or-later). See `LICENSE`.
 
+The local server's registration page under `crates/wt-server/src/assets` is ported from
+`apps/server/src/web-ui/web` of the same upstream project.
+
 ## Format knowledge
 
 The on-disk formats are documented by the War Thunder modding community and, for BLK,
