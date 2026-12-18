@@ -189,10 +189,11 @@ payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或�
 `passwordHash` 是 `scrypt$<16 字节 salt 的 hex>$<32 字节 hash 的 hex>`，参数 N=2^14、r=8、p=1。
 账号文件先写临时文件再替换，避免半写状态。
 
-网络端口上按首字节分流：`0x16` 是 TLS，解密后按 HTTP 处理；首字节 `1` 是 matching 二进制包；
-`PASS`/`NICK`/`USER`/`CAP`/`PING`/`QUIT` 开头是 IRC；其余按 HTTP。目前 matching 和 IRC 尚未实现，
-连接会被关闭。HTTP 请求若第一个路径段是 Gaijin 域名或 IPv4，就把它当作原始主机名，其余路径
-才是服务路径（`/char-lw-….warthunder.com/char` -> 主机 `char-lw-….warthunder.com`，路径 `/char`）。
+网络端口上按首字节/握手分流：`0x16` 是 TLS，解密后按 HTTP 处理；首字节 `1` 是 matching 二进制包；
+`PASS`/`NICK`/`USER`/`CAP`/`PING`/`QUIT` 开头是 IRC；其余按 HTTP。HTTP 请求若第一个路径段是
+Gaijin 域名或 IPv4，就把它当作原始主机名，其余路径才是服务路径
+（`/char-lw-….warthunder.com/char` -> 主机 `char-lw-….warthunder.com`，路径 `/char`）。
+CDN 主机（`dldata-*` 等）返回 404，客户端离线时不会下载在线资源。
 
 char 服务的应答以 `i`（不压缩）开头，后面是二进制 BLK；未知动作返回空 BLK。
 已实现的档案动作包括 `cln_get_initial_meta`、`cln_upd_entitlements_full`、
@@ -223,6 +224,79 @@ char 服务的应答以 `i`（不压缩）开头，后面是二进制 BLK；未�
 流：8 字节头为 `PBBD` 魔数（小端 `0x44424250`）、版本 `u16=1`、块数 `u16`；每块是
 `长度 u32 + 标记 u8 + 数据`，标记与 char 压缩标记相同；`desc:store_gblk` 块的下一块是容器，
 `desc:bigquery` / `desc:logout` 各占两块（无负载）。
+
+### matching 协议与战斗队列
+
+matching 包由自实现 LZ4 块编解码、9 字节包头（长度等字段）和 JSON 消息封装（请求、应答、
+ping、通知）组成。`mlogin.login` 用 RSA 解开会话密钥、用 AES-GCM 校验 `auth_jwt_enc`，并按
+`user_id` 绑定账号；之后的消息用该会话的 AES-128-CBC 信封加密（IV 和 PKCS7 填充）。
+
+已实现的请求：
+
+- `wtmm_static.fetch_clusters_list`（EU/NA/CIS/SA）、`wtmm_static.fetch_game_settings`、
+  `wtmm_static.fetch_game_modes_digest`、`match.fetch_game_modes_info`、
+  `wtmm_static.calc_ranks`、`mrooms.leave_room`、`match.check_reconnect`；
+- `match.enqueue`：按队列参数（`game_mode_id` / `game_modes_list` / `mode`）解析模式，读取玩家
+  国家的乘员槽位与偏好（`bannedMissions`/`dislikedMissions`），由 matchmaker 选择模式、任务、
+  阵营配对、AI 载具池和额外槽位，创建待结算战斗会话并返回 `{}`；
+- `match.leave_queue`：取消该用户的待发战斗会话；
+- `wto_battle.fact`：记录 live 事件（`event`/`life`/`kill`/`strike`），返回本次新完成的
+  `streaks`（隐藏项不返回），supports 飞机的 lives/events 不计奖。
+
+入队应答发出后，服务端检查会话仍处于 pending，再向该用户已认证的 matching 连接异步推送加密的
+`mrpc.generic_notify`：`{from:"wto_battle", func:"launch", mission, lobby, battle}`。`mission`
+是任务设置的 typed 树 `{p:[[name,type,value]], b:[[name,node]]}`（类型 `t`/`i`/`r`/`b`），
+`lobby` 含模式、双方国家与任务名，`battle` 含 `sessionId`、`selectedSlot`、`extraBattleSlots`、
+`spawnScore` 和奖章横幅参数 `awards`。游戏模式的 19 个可用模式从玩家自己的 `mis.vromfs.bin`
+读取，空模式被过滤；未知 matching 请求返回 `{}`。
+
+### 聊天（IRC）与 dldata
+
+IRC 服务器支持 `CAP`/`NICK`/`USER`/`PING`/`JOIN`/`PART`/`PRIVMSG`/`NOTICE`/`NAMES`/`LIST`/
+`TOPIC`/`MODE`/`WHO`/`WHOIS`/`XTJOIN`/`XTMETA`/`QUIT`，多会话广播、私聊和讨论线程；测试覆盖
+了握手、频道与私聊互发。dldata 主机统一返回 404。
+
+### 战斗结算（`cln_wto_finish_battle`）
+
+客户端报告本地战斗（事件、生命、击杀、核打击、使用备件等）。服务端按 session id 与账号查找
+待结算会话（找不到返回 `BAD_PARAMS`；已结算时幂等返回当前档案），过滤支援飞机事件后结算回档案：
+
+- 按事件/时间/任务/技能公式计算奖励，叠加已激活加成卡（降序叠乘，5 张以上有保底点）、高级账号与
+  护身符/金载具加成，结算银狮/自由研发点/载具经验；
+- 载具研发点投入与跨分支重定向、改装件研发、乘员专家→王牌研发点、乘员技能点；
+- 合同（wager）阶段与奖励、加成卡/合同使用记录、奖章与 `EULT_NEW_STREAK` 日志；
+- 载具损伤、免费修理/自动修理、弹药补给费用、高级账号费用补偿；
+- 结算表 `wtoDebriefing` 与 `EULT_SESSION_RESULT` 战报日志，用户日志刷新时裁剪到 80 条；
+- 档案刷新时还会为支援飞机补发改装/武器，并清理过期道具、按时间恢复修理。
+
+## 网络 Hook（`wto_ws.dll` / `wto_ws.cfg`）
+
+`patch-apply --patches <目录>` 在 `native/` 存在时把 `wto_ws.dll` 和 `wto_ws.cfg` 写到副本的
+`win64/`，与打过 `online/network-hook-library` 补丁的 `aces.exe` 放在一起。DLL 加载时用 MinHook
+挂钩系统 `ws2_32.dll`：非 `localhost`、非数字地址的主机名一律解析成标记地址 `127.0.0.2`，
+`connect`/`WSAConnect`/`ConnectEx`/`sendto`/`WSASendTo` 把标记地址和环回以外的地址改到
+`127.0.0.1:<port>`；IPv6 外连或没有端口时返回 `WSAENETUNREACH`。所有决定写进同目录的
+`wto_ws.log`，游戏启动时不会真的访问 Gaijin。挂钩装不上时 `DllMain` 返回失败，游戏不会启动。
+
+`wto_ws.cfg` 是 `key=value` 文本：
+
+```text
+port=47115
+exe.time_date_stamp=0x...
+exe.size_of_image=0x...
+native.<site>=0x...
+native.<site>.<capture>=0x...
+```
+
+`exe.*` 来自**原版** `aces.exe` 的 PE 头（`FileHeader.TimeDateStamp` 和
+`OptionalHeader.SizeOfImage`）；DLL 把它与当前进程比较，不一致就不启用 LocalMP 战斗模块
+（但地址解析与重定向仍有效）。`native.*` 由 `wt-patcher::native` 按
+`patches/native/<模块>.jsonc` 中的 `locate` 站点（与 exe 补丁同一套 `signature` /
+`string_ref` / `within` 定位和捕获）在原版 `aces.exe` 上解析出来，供 `local_mp_*` 模块查找
+游戏函数、全局变量和结构偏移。某个模块的任一站点找不到，该模块及其依赖模块记为不可用，
+只写入可用模块的值。仓库不包含任何 `patches/native` 定义；数值不进仓库、不硬编码，换游戏
+版本只需换补丁集。最小启动器命令 `wtools launch` 在启动游戏前启动本地服务器，`wtools diagnose`
+检查副本文件、hook 配置与版本、端口和账号。
 
 ## 安全边界
 

@@ -26,6 +26,21 @@
   Runs on `ring` + `rustls`, so the Windows GNU build needs no OpenSSL.
 - `wtools`: `serve` starts the local server, `account-add` creates an account from the
   command line.
+- `wt-patcher::native` and `wt-exepatch::parse_site_spec`: resolve the network hook's
+  `patches/native/<module>.jsonc` sites against the stock executable with the same
+  `signature` / `string_ref` / `within` locating and captures as exe patches, respect module
+  dependencies, produce `exe.time_date_stamp`, `exe.size_of_image` and `native.<site>[.<capture>]`
+  lines for `wto_ws.cfg`, and report unavailable modules as patch failures for essential
+  feature blocking. `build_game_copy` writes `win64/wto_ws.dll` and `win64/wto_ws.cfg` when
+  given a hook input.
+- `native/wto-net`: the Windows network hook library (`wto_ws.dll`, upstream C sources with
+  MinHook) and `build.ps1` (MSVC, falling back to MinGW-w64 gcc); CI and the Windows release
+  archive build and ship the DLL next to `wtools.exe`. `patch-apply` refuses to build when
+  native modules exist but the DLL is missing (`--hook-dll` selects it).
+- `wtools launch` builds the offline copy on first run (or `--rebuild`), starts the local
+  server, launches `win64/aces.exe` with the offline arguments and stops the server when the
+  game exits; `wtools diagnose` checks the copy files, hook settings against the executable
+  identity, port, native value count and accounts.
 - `wt-server`: reads the new-account template, tech-tree branches and reserve vehicles from
   the player's `char.vromfs.bin`; creates each player's profile with starting balances and
   saves it as a binary BLK; handles initial metadata, profile loading, client preference
@@ -54,6 +69,21 @@
 - Synthetic PE tests for locating, captures, fixups and verified writes, plus opt-in
   real-data tests that rewrite the stock `char` and `aces` packs. Server tests cover the
   HTTP parser, account store, sign-in, registration checks and a full TLS request.
+
+- `wt-server` matching: LZ4 packets, AES-128-CBC envelopes, RSA session-key unwrap and
+  AES-GCM JWT check, `mlogin.login` bound to an account, clusters/settings/game-mode
+  requests, `wtmm_static.calc_ranks`, `match.enqueue`/`leave_queue`/`check_reconnect`,
+  `mrooms.leave_room`, encrypted `mrpc.generic_notify` push and `wto_battle.fact`.
+- `wt-server` battle system: game modes loaded lazily from `mis.vromfs.bin`, matchmaker
+  (mode/mission choice, coalitions, bot pools with lazily parsed loadouts, extra battle
+  slots, spawn score, mission settings wire tree, launch notification), live log and streak
+  awards, and `cln_wto_finish_battle` settlement (economy rewards, boosters, wagers,
+  premium/talisman, RP investment and module research, crew XP, damage/repair, expense
+  compensation, award/result logs, debriefing, idempotent re-settlement). Profile refresh
+  grants support-plane modifications and trims user logs to 80.
+- `wt-server` chat: IRC server with CAP/NICK/USER/PING/JOIN/PART/PRIVMSG/NOTICE/NAMES/LIST/
+  TOPIC/MODE/WHO/WHOIS/XTJOIN/XTMETA/QUIT, broadcasts, private chat and discussion threads;
+  dldata CDN hosts answer 404.
 
 ### Security
 

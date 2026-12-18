@@ -22,7 +22,9 @@ Port `packages/patcher`, `packages/exepatch` and `packages/vromfs` usage:
 - [x] placeholder decal/skin index and store bundle GUIDs
 - [x] PE image parsing and signature-based exe patches (`wt-exepatch`)
 - [x] **incremental / hard-link game copy** so users do not need a second 95 GB copy
-- [ ] network hook (`wto_ws.dll` equivalent) so bare Gaijin host names resolve locally
+- [x] network hook (`wto_ws.dll` in `native/wto-net`, built by `build.ps1`; bare Gaijin host
+      names resolve locally and connections go to the local port) plus Rust-side native
+      module resolution and `wto_ws.cfg` generation
 
 ## Phase 2 — server core
 
@@ -61,17 +63,29 @@ Port the protocol-independent parts of `apps/server` first:
 - [x] free repair over time and expired-item cleanup on profile refresh
 - [ ] remaining char actions: hangar misc actions, trophies/inventory, store entitlements
       (the local web store, marketplace and squadrons are out of scope for the playable loop)
-- [ ] matching protocol, chat (IRC), battles and battle settlement
+- [x] matching binary protocol (LZ4 packets, AES-128-CBC envelopes, RSA session key, JWT
+      sign-in), cluster/settings/game-mode requests and encrypted `mrpc.generic_notify` push
+- [x] game modes from the player's `mis.vromfs.bin` (19 playable modes, sub-modes, events)
+- [x] battle queue: `wtmm_static.calc_ranks`, `match.enqueue`, `match.leave_queue`,
+      `match.check_reconnect`; matchmaker mission/coalition/bot/extra-slot selection and
+      `wto_battle.launch` mission settings wire tree
+- [x] live battle facts (`wto_battle.fact`, streaks/awards) and `cln_wto_finish_battle`
+      settlement (rewards, boosters, wagers, RP investment, repair, debriefing and result log)
+- [x] profile refresh grants support-plane modifications and trims user logs to 80
+- [x] IRC chat server (channels, private chat, topics, WHO/WHOIS, broadcasts) and dldata 404
 
-Then the rules layer (research, economy, crews, items, squadrons, battles), module by
-module, behind the same interfaces.
+The server-side playable loop is implemented end to end behind the same interfaces; the
+support matrix and explicit non-goals are in [`SUPPORT.md`](SUPPORT.md).
 
 ## Phase 3 — launcher
 
-Replace Electron with a Tauri app (or a plain native GUI):
+Minimal CLI launcher in `wtools` (done); a Tauri GUI may replace Electron later:
 
-- small binary, low RAM, fast cold start
-- install wizard, patch check, save management, diagnostics
+- [x] small binary, low RAM, fast cold start
+- [x] build a copy from the stock folder and patch set, start server, launch `aces.exe`
+      (`wtools launch`), rebuild an existing copy after game updates (`--rebuild`)
+- [x] patch check and copy/hook/port/account diagnostics (`patch-check`, `diagnose`)
+- [ ] Tauri GUI, save management and install wizard
 
 ## Phase 4 — packaging
 

@@ -19,15 +19,17 @@
 | `wt-vromfs` | `packages/vromfs` | ✅ 容器、zstd + XOR、镜像文件表、读写 |
 | `wt-jsonc` | `packages/jsonc` | ✅ 带注释 JSON |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ 解析、特征码/字符串引用定位、补丁计划与写入 |
-| `wt-patcher` | `packages/patcher` | ✅ 地址重写、GUI 脚本、功能开关、科技树、贴花占位、商店礼包、硬链接副本 |
-| `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID、离线副本、本地服务器 |
-| `wt-server` | `apps/server` | 🚧 单端口 HTTP/TLS、账号、登录、注册已可用；char 动作与存档待迁移 |
-| `wt-launcher` | `apps/launcher` | ⏳ 未开始（计划用 Tauri 替代 Electron） |
-| `wto-net` | `native/wto-net` | ⏳ 未开始（C 的 Hook DLL，优先级低） |
+| `wt-patcher` | `packages/patcher` | ✅ 地址重写、GUI 脚本、功能开关、科技树、贴花占位、商店礼包、硬链接副本、native 站点解析与 `wto_ws.cfg` |
+| `wtools` | 新的 CLI | ✅ 列包、解包、改包、BLK 转文本、JSONC、GUID、离线副本、本地服务器、打补丁、启动与诊断 |
+| `wt-server` | `apps/server` | ✅ 单端口 HTTP/TLS、账号与登录注册、char 档案与研发/乘员/经济规则、matching 队列与战斗结算、IRC 聊天；联队/交易/网页商店不支持 |
+| `wt-launcher` | `apps/launcher` | 🚧 最小 CLI 启动器已可用（`wtools launch` / `diagnose`）；Tauri GUI 未开始 |
+| `wto-net` | `native/wto-net` | ✅ `wto_ws.dll`（上游 C Hook，`build.ps1` 构建）与 Rust 侧 native 站点解析、`wto_ws.cfg` |
 
-**目前还不能直接启动离线对战。** 这一版能生成“指向本地服务器”的离线副本，服务器也能完成
-注册和登录握手，但角色数据、存档和战斗逻辑仍按 [路线图](docs/ROADMAP.md) 分阶段迁移。
-仓库不包含任何补丁定义或游戏文件；需要时用 `--patches` 指向你自己的补丁集。
+**可玩闭环已打通**：建离线副本 → 登录/注册 → 机库档案 → 研发/购买/乘员/经济 → 匹配队列 →
+推送本地战斗 → 结算并写回存档。仓库不包含任何补丁定义、游戏文件或硬编码地址；需要用
+`--patches` 指向与你当前游戏版本匹配的补丁集（含 `exe/`、`gui/`、`native/`），并用
+`wto_ws.dll` 做网络重定向与 LocalMP。详细支持范围见 [docs/SUPPORT.md](docs/SUPPORT.md)。
+高版本游戏若补丁集尚未覆盖，`patch-apply` 会因关键补丁缺失拒绝生成，而不会写出半可用副本。
 
 ## 安装
 
@@ -108,7 +110,11 @@ wtools game-copy "...\War Thunder" "D:\WT-Copy"
 - 默认放入占位贴花/涂装索引（1598 个贴花指向客户端自带的 `star` / `panther` 贴图），
   玩家自己复制了 `cache/` 时可加 `--no-placeholder-decals`；
 - 把礼包车辆的 `wto_pack_<载具>` 和 Premium 档位的 GUID 写进 `config/gui.blk` 的
-  `bundles/guid`，商店才能打开对应页面。
+  `bundles/guid`，商店才能打开对应页面；
+- 补丁集有 `native/` 时，在**原版** `aces.exe` 上解析 LocalMP 站点（与 exe 补丁同一套特征码/
+  字符串引用/函数内搜索），把 `win64/wto_ws.dll` 和 `win64/wto_ws.cfg` 写进副本。`wto_ws.dll`
+  默认取 `wtools` 旁边的文件，也可用 `--hook-dll` 指定；从源码构建可用
+  `powershell -File native\wto-net\build.ps1`。仓库不含 `patches/native` 定义或任何地址。
 
 输入必须是原版游戏目录。已经打过补丁的副本会被识别并拒绝（包里已经有
 `dldata/downloadable_decals.blk`），避免在离线副本上再叠一层补丁。
@@ -116,6 +122,23 @@ wtools game-copy "...\War Thunder" "D:\WT-Copy"
 写入 Steam 库目录前需要 `--steam-library-confirmed`；这是为了保护原版在线客户端。默认
 跳过 `.game_logs`、`cache`、`replays`、`screenshots`、`usermissions` 等玩家数据目录。
 
+### 最小启动器
+
+```powershell
+# 首次：用原版目录和补丁集建副本，启动本地服务器并启动离线客户端
+wtools launch D:\WT-Offline --stock "...\War Thunder" --patches .\patches `
+  --data D:\WT-Data --port 47115
+
+# 之后直接启动（副本已存在）；游戏更新后加 --rebuild 重新打补丁
+wtools launch D:\WT-Offline --data D:\WT-Data --port 47115
+
+# 诊断：副本文件、hook 配置与 exe 版本、端口、账号
+wtools diagnose --copy D:\WT-Offline --stock "...\War Thunder" `
+  --data D:\WT-Data --port 47115
+```
+
+`launch` 启动游戏时使用离线默认参数 `-forcestart -nobeac -crashpad-disable-upload --nosteam`，
+`--` 后面的额外参数会追加给 `aces.exe`。本地服务器与游戏同生命周期，游戏退出后关闭。
 `wtools --help` 查看全部命令。
 
 ### 本地服务器（第一阶段）
@@ -134,13 +157,23 @@ wtools account-add --data D:\WT-Data player Player
 不装进系统证书库）。`--verbose` 会打印每个请求。
 
 服务器能回答健康检查、注册、登录（yuplay2 的 session token + JWT），并从 `--game` 指定的
-游戏包读取新玩家模板、预备载具，以及载具目录、科技树、解锁、军衔需求、乘员技能、载具改装、
-研发效率、道具和装饰等静态数据。登录后档案按账号保存到 `saves/<userId>/profile.blk` 和
-`saves/<userId>/cloud-settings/`。已实现初始元数据、档案读写、客户端设置、EULA、首次选择、
-云设置同步、研发与购买燃具/乘员槽位、乘员训练/技能/专精、改装与武器购买/启用/预设、备用
-载具、解锁与装饰购买、经典道具购买与激活/使用/过期、玩家名片与展示、以及 `cln_get_price_ex`
-价目表。尚未迁移的 char 动作（机库杂项、奖杯/库存、商城权益等）仍返回空 BLK；联队、交易
-所和网页商店不在可玩闭环范围内。匹配、聊天和战斗结算在后续阶段迁移。
+游戏包读取新玩家模板、预备载具、任务数据，以及载具目录、科技树、解锁、军衔需求、乘员技能、
+载具改装、研发效率、战斗经济、出生分数、奖章、支援飞机、道具和装饰等静态数据。登录后档案
+按账号保存到 `saves/<userId>/profile.blk` 和 `saves/<userId>/cloud-settings/`。
+
+已实现初始元数据、档案读写、客户端设置、EULA、首次选择、云设置同步、研发与购买载具/乘员
+槽位、乘员训练/技能/专精、改装与武器购买/启用/预设、备用载具、解锁与装饰购买、经典道具
+购买与激活/使用/过期、玩家名片与展示、`cln_get_price_ex` 价目表；matching 协议的登录、
+游戏模式、`wtmm_static.calc_ranks`、`match.enqueue`/`leave_queue`/`check_reconnect`、
+`wto_battle.fact`，以及加密推送 `mrpc.generic_notify`（`wto_battle.launch`）；IRC 聊天服务器
+（多会话广播、私聊、频道、话题、WHO/WHOIS 等）；以及 `cln_wto_finish_battle` 战斗结算：
+奖励（加成卡/高级账号/护身符/合同）、研发点投入与跨分支重定向、改装研发、乘员经验、载具
+损伤与修理、费用补偿、奖章日志、结算表与战报写入档案，重复结算幂等。档案刷新还会补发支援
+飞机改装/武器、裁剪 80 条日志、清理过期道具并按时间恢复修理。
+
+尚未迁移的 char 动作（机库杂项、奖杯/库存、商城权益等）仍返回空 BLK；联队、交易所和网页
+商店明确不在可玩闭环范围内（见 [docs/SUPPORT.md](docs/SUPPORT.md)）。服务端战斗逻辑按上游
+实现，完整客户端联调依赖与当前游戏版本匹配的补丁集和已构建的 `wto_ws.dll`。
 
 ## 构建与测试
 
@@ -187,8 +220,12 @@ crates/
   wt-vromfs/    .vromfs.bin 容器与镜像（zstd、XOR、MD5/SHA-1）
   wt-jsonc/     带注释 JSON
   wt-exepatch/  PE32+ 解析、特征码定位、补丁计划与写入
-  wt-patcher/   地址重写、改包、游戏副本（硬链接）
-  wtools/       命令行入口
+  wt-patcher/   地址重写、改包、游戏副本（硬链接）、native 站点解析
+  wt-server/    本地服务器（HTTP/TLS、char、matching、IRC、战斗结算）
+  wtools/       命令行入口（工具、打补丁、启动器、诊断）
+native/
+  wto-net/      wto_ws.dll 网络 Hook（上游 C 源码与构建脚本）
+  third_party/  MinHook（BSD-2）
 docs/ROADMAP.md
 .github/workflows/  CI 与 Release
 ```

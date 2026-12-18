@@ -20,16 +20,20 @@ plus `wtools`, a command-line toolkit for War Thunder's offline data files.
 | `wt-vromfs` | `packages/vromfs` | ✅ container (zstd + XOR + MD5), image tables (SHA-1), read/write |
 | `wt-jsonc` | `packages/jsonc` | ✅ JSON with comments |
 | `wt-exepatch` | `packages/exepatch` | ✅ PE32+ parsing, signature/string-ref locating, plan and write |
-| `wt-patcher` | `packages/patcher` | ✅ addresses, GUI scripts, feature flags, tech tree, decals, store bundles, hard-link copies |
-| `wtools` | new CLI | ✅ list, extract, patch packs; BLK text; GUIDs; offline copy; serve |
-| `wt-server` | `apps/server` | 🚧 HTTP/TLS port, accounts, sign-in and registration; char actions and saves pending |
-| `wt-launcher` | `apps/launcher` | ⏳ planned as a Tauri app instead of Electron |
-| `wto-net` | `native/wto-net` | ⏳ not started (C hook DLL, low priority) |
+| `wt-patcher` | `packages/patcher` | ✅ addresses, GUI scripts, feature flags, tech tree, decals, store bundles, hard-link copies, native site resolution and `wto_ws.cfg` |
+| `wtools` | new CLI | ✅ list, extract, patch packs; BLK text; GUIDs; offline copy; serve; patch; launch and diagnose |
+| `wt-server` | `apps/server` | ✅ one-port HTTP/TLS, accounts, sign-in/registration, char profile and research/crew/economy rules, matching queue and battle settlement, IRC chat; squadrons/marketplace/web store unsupported |
+| `wt-launcher` | `apps/launcher` | 🚧 minimal CLI launcher ready (`wtools launch` / `diagnose`); Tauri GUI not started |
+| `wto-net` | `native/wto-net` | ✅ `wto_ws.dll` (upstream C hook, built by `build.ps1`) plus Rust native site resolution and `wto_ws.cfg` |
 
-**This does not start an offline match yet.** It builds a game copy pointed at a local
-server, and the server now completes registration and the sign-in handshake, but profiles,
-saves and battle logic are still on the [roadmap](docs/ROADMAP.md). The repository ships no
-patch definitions or game files; point `--patches` at your own patch set when you have one.
+**The playable loop is complete**: build an offline copy → sign in / register → hangar
+profile → research / purchase / crew / economy → matchmaking queue → local battle launch →
+settlement saved back to the profile. The repository ships no patch definitions, game files
+or hard-coded addresses; point `--patches` at a patch set matching your game build (with
+`exe/`, `gui/` and `native/`) and ship `wto_ws.dll` for network redirection and LocalMP. See
+[docs/SUPPORT.md](docs/SUPPORT.md) for the exact support matrix. If the patch set does not yet
+cover a newer game build, `patch-apply` refuses to write a half-working copy because essential
+patches are unavailable.
 
 ## Install
 
@@ -116,7 +120,13 @@ Besides addresses, `patch-apply` also:
   `star` / `panther` textures); use `--no-placeholder-decals` when the player's `cache/` is
   copied;
 - registers gift-vehicle `wto_pack_<vehicle>` and Premium-tier GUIDs in `config/gui.blk`
-  `bundles/guid` so the shop can open their pages.
+  `bundles/guid` so the shop can open their pages;
+- when the patch set has `native/`, resolves the LocalMP sites against the **stock**
+  `aces.exe` (same signature / string-ref / within locating as exe patches) and writes
+  `win64/wto_ws.dll` and `win64/wto_ws.cfg` into the copy. The DLL is taken from next to
+  `wtools` or `--hook-dll`; build it from source with
+  `powershell -File native\wto-net\build.ps1`. No `patches/native` definitions or addresses
+  ship with the repository.
 
 The input must be the stock game folder. An already patched copy is detected and refused
 (its pack already has `dldata/downloadable_decals.blk`), so patches are never stacked twice.
@@ -125,6 +135,25 @@ Writing into a Steam library needs `--steam-library-confirmed`, which protects t
 client. Player data folders (`.game_logs`, `cache`, `replays`, `screenshots`,
 `usermissions`) are skipped.
 
+### Minimal launcher
+
+```powershell
+# First run: build the copy from the stock folder and a patch set, start the local server
+# and launch the offline client
+wtools launch D:\WT-Offline --stock "...\War Thunder" --patches .\patches `
+  --data D:\WT-Data --port 47115
+
+# Later: launch directly (the copy already exists); add --rebuild after a game update
+wtools launch D:\WT-Offline --data D:\WT-Data --port 47115
+
+# Diagnostics: copy files, hook settings vs. executable, port and accounts
+wtools diagnose --copy D:\WT-Offline --stock "...\War Thunder" `
+  --data D:\WT-Data --port 47115
+```
+
+`launch` starts the game with the offline defaults
+`-forcestart -nobeac -crashpad-disable-upload --nosteam`; arguments after `--` are appended.
+The local server runs for as long as the game and stops when it exits.
 `wtools --help` lists everything.
 
 ### Local server (first step)
@@ -144,17 +173,29 @@ in `D:\WT-Data\accounts.json`; the TLS certificate is made on first start under
 `--verbose` prints every request.
 
 The server answers the health check, registration and yuplay2 sign-in (session token plus
-JWT). With `--game`, it reads Gaijin's new-player template, reserve vehicles and the static
-rules data (vehicle catalogue, tech tree, unlocks, ranks, crew skills, vehicle equipment,
-research efficiency, items and decorations) from the game packs. It persists each account's
-profile under `saves/<userId>/profile.blk` and cloud settings under
-`saves/<userId>/cloud-settings/`, and implements the initial metadata, profile loading,
-client settings, EULA, first-choice, cloud settings, research and purchase, crew, vehicle
-modification/weapon/spare, unlock/decoration, classic item, player card/showcase and
-`cln_get_price_ex` actions. Char actions that have not been ported yet (hangar misc,
-trophies/inventory, store entitlements) still answer with an empty BLK; squadrons, the
-marketplace and the web store are outside the playable-loop scope. Matching, chat and
-battle settlement come in later steps.
+JWT). With `--game`, it reads Gaijin's new-player template, reserve vehicles, mission data
+and the static rules data (vehicle catalogue, tech tree, unlocks, ranks, crew skills,
+vehicle equipment, research efficiency, battle economy, spawn scores, streaks, support
+planes, items and decorations) from the game packs. It persists each account's profile under
+`saves/<userId>/profile.blk` and cloud settings under `saves/<userId>/cloud-settings/`.
+
+Implemented: initial metadata, profile loading, client settings, EULA, first-choice, cloud
+settings, research/purchase, crew, vehicle modification/weapon/spare, unlock/decoration,
+classic item, player card/showcase and `cln_get_price_ex` actions; the matching protocol
+(`mlogin.login`, clusters/settings/game modes, `wtmm_static.calc_ranks`,
+`match.enqueue`/`leave_queue`/`check_reconnect`, `wto_battle.fact`) with encrypted
+`mrpc.generic_notify` (`wto_battle.launch`) push; an IRC chat server (multi-session
+broadcast, private chat, channels, topics, WHO/WHOIS); and `cln_wto_finish_battle`
+settlement (boosters/premium/talisman/wager rewards, RP investment and cross-branch
+redirection, crew research, vehicle damage/repair, expense compensation, award logs,
+debriefing and result log, idempotent re-settlement). Profile refresh also grants support
+plane modifications, trims user logs to 80, expires old items and repairs over time.
+
+Remaining char actions (hangar misc, trophies/inventory, store entitlements) still answer
+with an empty BLK; squadrons, the marketplace and the web store are explicitly outside the
+playable-loop scope ([docs/SUPPORT.md](docs/SUPPORT.md)). Server battle logic follows
+upstream; full client integration depends on a patch set matching the current game build
+and the built `wto_ws.dll`.
 
 ## Build and test
 

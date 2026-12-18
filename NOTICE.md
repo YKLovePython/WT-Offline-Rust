@@ -11,6 +11,12 @@ The port keeps the same license (AGPL-3.0-or-later). See `LICENSE`.
 The local server's registration page under `crates/wt-server/src/assets` is ported from
 `apps/server/src/web-ui/web` of the same upstream project.
 
+The Windows network hook library under `native/wto-net` is the upstream C implementation
+(`native/wto-net` and the `local_mp_*` modules of WT-Offline), kept in C because it installs
+inline hooks into the game's socket functions and internal functions at resolved addresses.
+It is built by `native/wto-net/build.ps1` into `wto_ws.dll`. Its hooking engine is MinHook
+(`native/third_party/minhook`, BSD-2-Clause, Copyright (c) 2009-2017 Tsuda Kageyu).
+
 ## Format knowledge
 
 The on-disk formats are documented by the War Thunder modding community and, for BLK,
