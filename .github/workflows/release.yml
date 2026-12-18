@@ -64,6 +64,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          cp LICENSE NOTICE.md "target/${{ matrix.target }}/release/"
           tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" wtools LICENSE NOTICE.md
           sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
 
