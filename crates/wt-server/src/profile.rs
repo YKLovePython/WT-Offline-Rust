@@ -253,14 +253,34 @@ pub fn client_profile(saved: &BlkBlock, nick: &str) -> BlkBlock {
 }
 
 pub fn server_time_now() -> i64 {
-    let millis = SystemTime::now()
+    server_time_from_unix_ms(unix_ms_now())
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn unix_ms_now() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0);
-    millis
+        .unwrap_or(0)
+}
+
+/// Unix milliseconds to FILETIME ticks.
+pub fn server_time_from_unix_ms(milliseconds: i64) -> i64 {
+    milliseconds
         .saturating_mul(TICKS_PER_MILLISECOND)
         .saturating_add(UNIX_EPOCH_TICKS)
 }
+
+pub fn server_time_to_unix_seconds(time: i64) -> i64 {
+    (time - UNIX_EPOCH_TICKS) / (1000 * TICKS_PER_MILLISECOND)
+}
+
+/// A whole or fractional number of hours as ticks.
+pub fn hours_to_ticks(hours: f64) -> i64 {
+    (hours * 3_600_000.0).round() as i64 * TICKS_PER_MILLISECOND
+}
+
+pub const TICKS_PER_HOUR: i64 = 3_600_000 * TICKS_PER_MILLISECOND;
 
 pub fn add_owned_vehicle(profile: &mut BlkBlock, vehicle: &str) {
     let hangar = ensure_block(profile, HANGAR);

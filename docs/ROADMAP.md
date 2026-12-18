@@ -48,8 +48,19 @@ Port the protocol-independent parts of `apps/server` first:
       `cln_buy_slot`
 - [x] crew actions: `cln_bulk_train_aircraft`, `cln_train_aircraft`, `cln_upgrade_crew`,
       `cln_purchase_skill_points`, `cln_specialize_crew`
-- [ ] remaining char actions: modification/weapon purchases, items and inventory, shop and
-      entitlements, player card and showcases, price table
+- [x] modification, weapon and spare actions: `cln_buy_modification`,
+      `cln_buy_all_modification`, `cln_buy_spare_aircrafts`, `cln_buy_weapon`,
+      `cln_enable_modifications`, `cln_save_weapon_presets`
+- [x] unlocks, decorations and classic items: `cln_buy_unlock`, `cln_buy_resource`,
+      `cln_save_decals`, `cln_save_attachables`, `cln_buy_item`, `cln_set_current_booster`,
+      `cln_set_current_personal_discount`, `cln_set_current_wager`, `cln_apply_spare_item`
+- [x] player card: `cln_select_title`, `cln_save_pilot_appearance`,
+      `cln_save_profile_showcase`, `cln_get_showcases`, `cln_get_users_terse_info`
+- [x] `cln_get_price_ex` price table (vehicles, modifications, weapons, spares, repair,
+      specialization, skins/decals/attachables, skill packs, unlocks, items)
+- [x] free repair over time and expired-item cleanup on profile refresh
+- [ ] remaining char actions: hangar misc actions, trophies/inventory, store entitlements
+      (the local web store, marketplace and squadrons are out of scope for the playable loop)
 - [ ] matching protocol, chat (IRC), battles and battle settlement
 
 Then the rules layer (research, economy, crews, items, squadrons, battles), module by

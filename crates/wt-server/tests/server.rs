@@ -284,6 +284,96 @@ fn cloud_settings_actions_round_trip() {
     assert_eq!(body, b"!ERROR:BAD_PARAM");
 }
 
+#[test]
+fn price_table_decals_and_showcase_actions_work() {
+    if std::env::var_os("WT_GAME_DIR").is_none() {
+        return;
+    }
+    let (_folder, server) = server();
+    let addr = server.local_addr();
+    let registration = r#"{"login":"card-player","password":"secret","nick":"Card"}"#;
+    let (_, body) = split(&http(
+        addr,
+        &format!(
+            "POST /_wto/register HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{registration}",
+            registration.len()
+        ),
+    ));
+    let registered: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let user_id = registered["userId"].as_str().unwrap().to_string();
+
+    let call = |name: &str, body: &[u8]| {
+        let mut request = format!(
+            "POST /char-lw-01.warthunder.com/char HTTP/1.1\r\nHost: {addr}\r\nAction: {name}\r\nUidhint: {user_id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        request.extend_from_slice(body);
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(&request).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        split(&response)
+    };
+    let marked = |block: &wt_blk::BlkBlock| {
+        let mut body = vec![b'i'];
+        body.extend_from_slice(&wt_blk::encode_blk(block).unwrap());
+        body
+    };
+
+    let (head, body) = call("cln_get_price_ex", &[]);
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    assert_eq!(body.first(), Some(&b'i'));
+    let table = wt_blk::decode_blk(&body[1..], None).unwrap();
+    let common = wt_blk::find_block(&table, "Common").unwrap();
+    assert!(
+        wt_blk::find_block(common, "aircrafts")
+            .unwrap()
+            .blocks
+            .len()
+            > 100
+    );
+
+    let mut layout = wt_blk::empty_block("");
+    let mut vehicle = wt_blk::BlkBlock::new("p-26a_34_m2");
+    let mut skin = wt_blk::BlkBlock::new("us_camo_olive");
+    wt_server::profile::set_string(&mut skin, "skin_condition", "0.5");
+    vehicle.blocks.push(skin);
+    layout.blocks.push(vehicle);
+    let (_, body) = call("cln_save_decals", &marked(&layout));
+    assert_eq!(body.first(), Some(&b'i'));
+    let answer = wt_blk::decode_blk(&body[1..], None).unwrap();
+    let saved = wt_blk::find_block(&answer, "p-26a_34_m2").unwrap();
+    assert_eq!(
+        wt_server::profile::string_field(
+            wt_blk::find_block(saved, "us_camo_olive").unwrap(),
+            "skin_condition"
+        ),
+        Some("0.5")
+    );
+
+    let mut request = wt_blk::empty_block("");
+    wt_server::profile::set_string(&mut request, "showcaseType", "favorite_unit");
+    wt_server::profile::set_string(&mut request, "favoriteUnit", "p-26a_34_m2");
+    wt_server::profile::set_string(&mut request, "favoriteUnitDifficulty", "historical");
+    let (_, body) = call("cln_save_profile_showcase", &marked(&request));
+    assert_eq!(body.first(), Some(&b'i'));
+    let (_, body) = call("cln_get_showcases", &[]);
+    let showcases = wt_blk::decode_blk(&body[1..], None).unwrap();
+    assert_eq!(
+        wt_server::profile::string_field(&showcases, "current"),
+        Some("favorite_unit")
+    );
+    let favorite = wt_blk::find_block(&showcases, "favorite_unit").unwrap();
+    assert_eq!(
+        wt_server::profile::string_field(favorite, "unit"),
+        Some("p-26a_34_m2")
+    );
+}
+
 fn tls_connect(
     addr: std::net::SocketAddr,
 ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {

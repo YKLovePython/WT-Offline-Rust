@@ -724,6 +724,93 @@ pub fn set_vehicle_excess_rp(profile: &mut BlkBlock, vehicle: &str, amount: i64)
     );
 }
 
+pub fn vehicle_spare_count(profile: &BlkBlock, vehicle: &str) -> i64 {
+    match vehicle_field(profile, vehicle, "spareAircraftsCount") {
+        Some(BlkValue::Int(value)) => i64::from(*value),
+        _ => 0,
+    }
+}
+
+pub fn set_vehicle_spare_count(profile: &mut BlkBlock, vehicle: &str, count: i64) {
+    set_vehicle_field(
+        profile,
+        vehicle,
+        "spareAircraftsCount",
+        BlkValue::Int(count as i32),
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleCondition {
+    pub hp: f64,
+    /// 1 arcade, 2 historical, 3 simulation.
+    pub last_game_mode: i32,
+}
+
+pub fn vehicle_condition(profile: &BlkBlock, vehicle: &str) -> Option<VehicleCondition> {
+    let entry = find_block(profile, HANGAR).and_then(|hangar| find_block(hangar, vehicle))?;
+    let hp = match find_param(entry, "hp").map(|param| &param.value) {
+        Some(BlkValue::Real(value)) => f64::from(*value).clamp(0.0, 1.0),
+        Some(BlkValue::Int(value)) => f64::from(*value).clamp(0.0, 1.0),
+        _ => 1.0,
+    };
+    let last_game_mode = match find_param(entry, "lastGameMode").map(|param| &param.value) {
+        Some(BlkValue::Int(value)) if (1..=3).contains(value) => *value,
+        _ => 1,
+    };
+    Some(VehicleCondition { hp, last_game_mode })
+}
+
+pub fn is_damaged(profile: &BlkBlock, vehicle: &str) -> bool {
+    vehicle_condition(profile, vehicle).is_some_and(|condition| condition.hp < 1.0)
+}
+
+pub fn damaged_vehicles(profile: &BlkBlock) -> Vec<String> {
+    find_block(profile, HANGAR)
+        .map(|hangar| {
+            hangar
+                .blocks
+                .iter()
+                .filter_map(|entry| entry.name.as_str().map(str::to_string))
+                .filter(|vehicle| is_damaged(profile, vehicle))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn damage_time(profile: &BlkBlock, vehicle: &str) -> Option<i64> {
+    match vehicle_field(profile, vehicle, "time") {
+        Some(BlkValue::Int64(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+pub fn set_vehicle_damage(
+    profile: &mut BlkBlock,
+    vehicle: &str,
+    hp: f64,
+    last_game_mode: i32,
+    time: i64,
+) {
+    if let Some(entry) =
+        find_block_mut(profile, HANGAR).and_then(|hangar| find_block_mut(hangar, vehicle))
+    {
+        set_param(entry, "hp", BlkValue::Real(hp as f32));
+        set_int64(entry, "time", time);
+        set_int(entry, "lastGameMode", last_game_mode);
+    }
+}
+
+pub fn clear_vehicle_damage(profile: &mut BlkBlock, vehicle: &str) {
+    if let Some(entry) =
+        find_block_mut(profile, HANGAR).and_then(|hangar| find_block_mut(hangar, vehicle))
+    {
+        entry
+            .params
+            .retain(|param| param.name != "hp" && param.name != "time");
+    }
+}
+
 /// Uses one free repair on an owned vehicle if it still has an allowance.
 pub fn consume_free_repair(profile: &mut BlkBlock, vehicle: &str, allowance: i64) -> bool {
     let Some(entry) =
@@ -741,4 +828,191 @@ pub fn consume_free_repair(profile: &mut BlkBlock, vehicle: &str, allowance: i64
 
 pub fn set_bool_field_on(block: &mut BlkBlock, name: &str, value: bool) {
     set_bool(block, name, value);
+}
+
+// ---------------------------------------------------------------------------------------
+// Classic item records (`items/<uid>`)
+// ---------------------------------------------------------------------------------------
+
+const ITEMS_BLOCK: &str = "items";
+const ADDED_COUNT: &str = "numTotalAddedItems";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedItem {
+    pub uid: String,
+    pub id: String,
+    pub item_type: String,
+    pub count: i64,
+    pub expires_at: Option<i64>,
+}
+
+pub struct NewItem {
+    pub id: String,
+    pub item_type: String,
+    pub count: i64,
+    pub expires_at: Option<i64>,
+    pub params: Vec<BlkParam>,
+    pub blocks: Vec<BlkBlock>,
+}
+
+pub fn owned_items(profile: &BlkBlock) -> Vec<OwnedItem> {
+    find_block(profile, ITEMS_BLOCK)
+        .map(|items| items.blocks.iter().filter_map(item_of_record).collect())
+        .unwrap_or_default()
+}
+
+pub fn owned_item(profile: &BlkBlock, uid: &str) -> Option<OwnedItem> {
+    item_record(profile, uid).and_then(item_of_record)
+}
+
+fn item_of_record(record: &BlkBlock) -> Option<OwnedItem> {
+    let id = string_field(record, "id")?;
+    let item_type = string_field(record, "type")?;
+    let expires_at = match find_param(record, "expiredTimeH").map(|param| &param.value) {
+        Some(BlkValue::Int64(value)) if *value >= 0 => Some(*value),
+        _ => None,
+    };
+    Some(OwnedItem {
+        uid: record.name.to_string_lossy().into_owned(),
+        id: id.to_string(),
+        item_type: item_type.to_string(),
+        count: int_field(record, "instCount").unwrap_or(0),
+        expires_at,
+    })
+}
+
+/// Add an item under a new uid (`item_<time hex>_<count hex>`); returns the uid.
+pub fn add_item(profile: &mut BlkBlock, item: NewItem, now: i64) -> String {
+    let items = ensure_block(profile, ITEMS_BLOCK);
+    let added = int_field(items, ADDED_COUNT).unwrap_or(0) + 1;
+    set_int(items, ADDED_COUNT, added as i32);
+    let uid = format!("item_{now:016x}_{added:x}");
+    let mut params = vec![
+        BlkParam::new("id", BlkValue::String(item.id.into())),
+        BlkParam::new("type", BlkValue::String(item.item_type.into())),
+    ];
+    if let Some(expires_at) = item.expires_at {
+        params.push(BlkParam::new("expiredTimeH", BlkValue::Int64(expires_at)));
+    }
+    params.push(BlkParam::new("instCount", BlkValue::Int64(item.count)));
+    params.extend(item.params);
+    let mut record = BlkBlock::new(uid.as_str());
+    record.params = params;
+    record.blocks = item.blocks;
+    items.blocks.push(record);
+    uid
+}
+
+pub fn set_item_count(profile: &mut BlkBlock, uid: &str, count: i64) {
+    if let Some(record) = item_record_mut(profile, uid) {
+        set_int64(record, "instCount", count);
+    }
+}
+
+pub fn set_item_expiry(profile: &mut BlkBlock, uid: &str, expires_at: i64) {
+    if let Some(record) = item_record_mut(profile, uid) {
+        set_int64(record, "expiredTimeH", expires_at);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Bought decorations (`resourcesInfo/core`)
+// ---------------------------------------------------------------------------------------
+
+const RESOURCES: &str = "resourcesInfo";
+const RESOURCES_CORE: &str = "core";
+
+pub fn owns_resource(profile: &BlkBlock, key: &str) -> bool {
+    find_block(profile, RESOURCES)
+        .and_then(|resources| find_block(resources, RESOURCES_CORE))
+        .and_then(|core| find_block(core, key))
+        .is_some()
+}
+
+pub fn add_resource(profile: &mut BlkBlock, key: &str, spent: Price) {
+    let entry = ensure_block(
+        ensure_block(ensure_block(profile, RESOURCES), RESOURCES_CORE),
+        key,
+    );
+    if spent.silver_lions != 0 {
+        set_int(entry, "spendWP", spent.silver_lions as i32);
+    }
+    if spent.golden_eagles != 0 {
+        set_int(entry, "spendGold", spent.golden_eagles as i32);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Decal and attachable layouts (`decals`, `attachables`)
+// ---------------------------------------------------------------------------------------
+
+/// The layouts of one kind as the client keeps them (a root holding the vehicle blocks).
+pub fn decor_layouts(profile: &BlkBlock, kind: &str) -> BlkBlock {
+    let blocks = find_block(profile, kind)
+        .map(|block| block.blocks.clone())
+        .unwrap_or_default();
+    let mut root = BlkBlock::new("");
+    root.blocks = blocks;
+    root
+}
+
+/// Replace the given skins' layouts: `changes = { <vehicle>{ <skin>{ ... } } }`.
+pub fn save_decor_layouts(profile: &mut BlkBlock, kind: &str, changes: &BlkBlock) {
+    let layouts = ensure_block(profile, kind);
+    for vehicle in &changes.blocks {
+        let saved = ensure_block(layouts, &vehicle.name.to_string_lossy());
+        for skin in &vehicle.blocks {
+            match saved
+                .blocks
+                .iter()
+                .position(|entry| entry.name == skin.name)
+            {
+                Some(index) => saved.blocks[index] = skin.clone(),
+                None => saved.blocks.push(skin.clone()),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Custom weapon presets (`weaponPresets/<vehicle>/<preset>`)
+// ---------------------------------------------------------------------------------------
+
+const WEAPON_PRESETS: &str = "weaponPresets";
+
+pub fn vehicle_weapon_presets(profile: &BlkBlock, vehicle: &str) -> Vec<BlkBlock> {
+    find_block(profile, WEAPON_PRESETS)
+        .and_then(|root| find_block(root, vehicle))
+        .map(|block| block.blocks.clone())
+        .unwrap_or_default()
+}
+
+pub fn upsert_vehicle_weapon_preset(profile: &mut BlkBlock, vehicle: &str, preset: &BlkBlock) {
+    let root = ensure_block(profile, WEAPON_PRESETS);
+    let unit = ensure_block(root, vehicle);
+    match unit
+        .blocks
+        .iter()
+        .position(|entry| entry.name == preset.name)
+    {
+        Some(index) => unit.blocks[index] = preset.clone(),
+        None => unit.blocks.push(preset.clone()),
+    }
+}
+
+pub fn delete_vehicle_weapon_preset(profile: &mut BlkBlock, vehicle: &str, preset_name: &str) {
+    let root = ensure_block(profile, WEAPON_PRESETS);
+    let index = root.blocks.iter().position(|entry| entry.name == vehicle);
+    if let Some(index) = index {
+        let unit = &mut root.blocks[index];
+        unit.blocks.retain(|entry| entry.name != preset_name);
+        if unit.blocks.is_empty() && unit.params.is_empty() {
+            root.blocks.remove(index);
+        }
+    }
+}
+
+pub fn clear_vehicle_weapon_presets(profile: &mut BlkBlock, vehicle: &str) {
+    let root = ensure_block(profile, WEAPON_PRESETS);
+    root.blocks.retain(|entry| entry.name != vehicle);
 }

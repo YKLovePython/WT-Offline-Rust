@@ -145,15 +145,16 @@ in `D:\WT-Data\accounts.json`; the TLS certificate is made on first start under
 
 The server answers the health check, registration and yuplay2 sign-in (session token plus
 JWT). With `--game`, it reads Gaijin's new-player template, reserve vehicles and the static
-rules data (vehicle catalogue, tech tree, unlocks, ranks, crew skills, vehicle equipment and
-research efficiency) from the game packs. It persists each account's profile under
-`saves/<userId>/profile.blk` and cloud settings under `saves/<userId>/cloud-settings/`,
-handles initial metadata, profile loading, client settings updates, EULA acceptance and the
-first vehicle choice, and implements the research, purchase and crew actions (choosing a
-research target, converting and moving research points, buying vehicles and crew slots,
-crew training, skill upgrades and Expert/Ace specialization). Char actions that have not
-been ported yet still answer with an empty BLK; modification/item purchases, the player
-card, the store, matching, chat and battle settlement come in later steps.
+rules data (vehicle catalogue, tech tree, unlocks, ranks, crew skills, vehicle equipment,
+research efficiency, items and decorations) from the game packs. It persists each account's
+profile under `saves/<userId>/profile.blk` and cloud settings under
+`saves/<userId>/cloud-settings/`, and implements the initial metadata, profile loading,
+client settings, EULA, first-choice, cloud settings, research and purchase, crew, vehicle
+modification/weapon/spare, unlock/decoration, classic item, player card/showcase and
+`cln_get_price_ex` actions. Char actions that have not been ported yet (hangar misc,
+trophies/inventory, store entitlements) still answer with an empty BLK; squadrons, the
+marketplace and the web store are outside the playable-loop scope. Matching, chat and
+battle settlement come in later steps.
 
 ## Build and test
 

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use wt_blk::BlkBlock;
+use wt_blk::{BlkBlock, BlkValue};
 
 use crate::error::Result;
 use crate::game::{GameFiles, CHAR_PACK, SHOP, VEHICLE_ECONOMY};
@@ -797,6 +797,174 @@ fn indexed_series(block: &BlkBlock, prefix: &str, file: &str) -> Result<Vec<f64>
         )));
     }
     Ok(values)
+}
+
+// ---------------------------------------------------------------------------------------
+// Vehicle repair (config/wpcost.blk, config/warpoints.blk, config/crew_skills.blk)
+// ---------------------------------------------------------------------------------------
+
+pub const REPAIR_MODES: [&str; 3] = ["Arcade", "Historical", "Simulation"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PerRepairMode {
+    pub arcade: f64,
+    pub historical: f64,
+    pub simulation: f64,
+}
+
+impl PerRepairMode {
+    pub fn get(&self, mode: &str) -> f64 {
+        match mode {
+            "Arcade" => self.arcade,
+            "Historical" => self.historical,
+            "Simulation" => self.simulation,
+            _ => 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VehicleRepair {
+    pub name: String,
+    pub cost: PerRepairMode,
+    pub cost_per_min: PerRepairMode,
+    pub free_repairs: i64,
+    pub time_hours: PerRepairMode,
+    /// -1 when the data has none (the client's default).
+    pub no_crew_time_hours: PerRepairMode,
+    /// Modifications with a repair cost coefficient.
+    pub mod_coefs: HashMap<String, PerRepairMode>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CrewRepairSkill {
+    pub max_level: i64,
+    pub uses_specializations: bool,
+    pub specialization_adds: [f64; 4],
+    /// The highest vehicle rank a `groundService/repairRank` level covers, index = level - 1.
+    pub ranks_by_qualification: Vec<i64>,
+    pub min_qualification: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VehicleRepairData {
+    pub vehicles: Vec<VehicleRepair>,
+    pub no_crew_time_mul: f64,
+    pub crew_skill: CrewRepairSkill,
+}
+
+fn per_mode(vehicle: &BlkBlock, prefix: &str, missing: f64) -> PerRepairMode {
+    let value = |mode: &str| {
+        let value = real_field(vehicle, &format!("{prefix}{mode}"))
+            .or_else(|| int_field(vehicle, &format!("{prefix}{mode}")).map(|v| v as f64));
+        match value {
+            Some(value) => value.max(0.0),
+            None => missing,
+        }
+    };
+    PerRepairMode {
+        arcade: value("Arcade"),
+        historical: value("Historical"),
+        simulation: value("Simulation"),
+    }
+}
+
+pub fn load_vehicle_repair(game: &GameFiles) -> Result<VehicleRepairData> {
+    let pack = game.pack(CHAR_PACK)?;
+    let warpoints = pack.read_blk(WARPOINTS_PATH)?;
+    let economy = pack.read_blk(VEHICLE_ECONOMY)?;
+    let crew_skills = pack.read_blk(CREW_SKILLS_PATH)?;
+    let default_free_repairs = int_field(&warpoints, "freeRepairs").unwrap_or(0);
+    let mut vehicles = Vec::new();
+    for vehicle in &economy.blocks {
+        let cost = per_mode(vehicle, "repairCost", 0.0);
+        if cost.arcade <= 0.0 && cost.historical <= 0.0 && cost.simulation <= 0.0 {
+            continue;
+        }
+        let mut mod_coefs = HashMap::new();
+        if let Some(mods) = wt_blk::find_block(vehicle, "modifications") {
+            for modification in &mods.blocks {
+                let base = real_field(modification, "repairCostCoef")
+                    .or_else(|| int_field(modification, "repairCostCoef").map(|v| v as f64));
+                let coefficient =
+                    |mode: &str| match real_field(modification, &format!("repairCostCoef{mode}"))
+                        .or_else(|| {
+                            int_field(modification, &format!("repairCostCoef{mode}"))
+                                .map(|v| v as f64)
+                        }) {
+                        Some(value) => value,
+                        None => base.unwrap_or(0.0),
+                    };
+                let coefs = PerRepairMode {
+                    arcade: coefficient("Arcade"),
+                    historical: coefficient("Historical"),
+                    simulation: coefficient("Simulation"),
+                };
+                if coefs.arcade != 0.0 || coefs.historical != 0.0 || coefs.simulation != 0.0 {
+                    mod_coefs.insert(modification.name.to_string_lossy().into_owned(), coefs);
+                }
+            }
+        }
+        vehicles.push(VehicleRepair {
+            name: vehicle.name.to_string_lossy().into_owned(),
+            cost,
+            cost_per_min: per_mode(vehicle, "repairCostPerMin", 0.0),
+            free_repairs: int_field(vehicle, "freeRepairs")
+                .unwrap_or(default_free_repairs)
+                .max(0),
+            time_hours: per_mode(vehicle, "repairTimeHrs", 0.0),
+            no_crew_time_hours: per_mode(vehicle, "repairTimeHrsNoCrew", -1.0),
+            mod_coefs,
+        });
+    }
+    Ok(VehicleRepairData {
+        vehicles,
+        no_crew_time_mul: real_field(&warpoints, "rTimeNoCrewMul")
+            .or_else(|| int_field(&warpoints, "rTimeNoCrewMul").map(|v| v as f64))
+            .unwrap_or(1.0),
+        crew_skill: crew_repair_skill(&crew_skills),
+    })
+}
+
+fn crew_repair_skill(crew_skills: &BlkBlock) -> CrewRepairSkill {
+    let skills = wt_blk::find_block(crew_skills, "crew_skills").unwrap_or(crew_skills);
+    let ground_service = wt_blk::find_block(skills, "groundService");
+    let repair = ground_service.and_then(|block| wt_blk::find_block(block, "repair"));
+    let qualification = ground_service.and_then(|block| wt_blk::find_block(block, "repairRank"));
+    let levels = repair.and_then(|block| wt_blk::find_block(block, "skill_level_exp"));
+    let ranks = wt_blk::find_block(crew_skills, "repair_ranks");
+    let mut ranks_by_qualification = Vec::new();
+    if let Some(ranks) = ranks {
+        let mut level = 1;
+        while let Some(value) = int_field(ranks, &format!("rank{level}")) {
+            ranks_by_qualification.push(value);
+            level += 1;
+        }
+    }
+    let uses_specializations = repair.is_some_and(|repair| {
+        repair.params.iter().any(|param| {
+            param.name == "use_specializations" && matches!(param.value, BlkValue::Bool(true))
+        })
+    });
+    let mut specialization_adds = [0.0; 4];
+    for (index, slot) in specialization_adds.iter_mut().enumerate() {
+        let name = format!("specialization{}_add", index + 1);
+        *slot = real_field(crew_skills, &name)
+            .or_else(|| int_field(crew_skills, &name).map(|v| v as f64))
+            .unwrap_or(0.0);
+    }
+    CrewRepairSkill {
+        max_level: levels
+            .map(|levels| levels.params.len() as i64)
+            .or_else(|| int_field(crew_skills, "max_skill_level"))
+            .unwrap_or(0),
+        uses_specializations,
+        specialization_adds,
+        ranks_by_qualification,
+        min_qualification: qualification
+            .and_then(|block| int_field(block, "min_skill_level"))
+            .unwrap_or(0),
+    }
 }
 
 #[cfg(test)]

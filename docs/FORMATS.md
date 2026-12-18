@@ -207,7 +207,15 @@ char 服务的应答以 `i`（不压缩）开头，后面是二进制 BLK；未�
 `exp<Type>`）、`unitResearch/<vehicle>`（`unitStatus`、`exp`）、`eras/<Type>_<country>`、
 `modifications/<vehicle>_<mod>`（`wpSpent`、`enabled`、`count`）、`weapons/<vehicle>_<weapon>`、
 `modsResearch/<vehicle>_<mod>`（`modStatus`、`exp`），以及 `hangar/<vehicle>` 的
-`investMode`、`tierNumber`、`excessExp`。
+`investMode`、`tierNumber`、`excessExp`、`hp`/`time`/`lastGameMode`（损伤与免费修理计时）、
+`spareAircraftsCount`。另有 `weapons/<vehicle>_<weapon>`、`weaponPresets/<vehicle>/<preset>`、
+`items/<uid>`（含 `expiredTimeH`、`instCount`）、`itemActiveBoosters`/`itemActiveDiscounts`/
+`itemActiveWagers`、`resourcesInfo/core/<key>`、`decals`/`attachables`、`unlocks`、
+`pilotAppearance`/`title`、`wtoShowcase`。
+
+`cln_get_price_ex` 返回以 `Common` 块为根的价目表：`aircrafts/<vehicle>`（`cost`、`costGold`、
+`mods`、`weapons`、`spare`、`repair`、`specialization`）、`skins`/`decals`/`attachable`、
+`skills`、`unlocks`、`items`。价格为 0 的字段省略。
 
 云设置的四个动作（`cln_get_meta_blk`、`cln_get_general_blk`、`cln_set_general_blk`、
 `cln_bulk_set_gblk`）直接使用裸二进制 BLK（没有 `i` 标记）。上传体可以是带标记的 BLK（`i`、

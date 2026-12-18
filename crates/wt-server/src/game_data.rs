@@ -7,23 +7,30 @@ use crate::crew::CrewSkillCatalogue;
 use crate::datasets::{
     load_crew_skills, load_crew_slot_prices, load_era_requirements, load_research_efficiency,
     load_research_points_per_golden_eagle, load_unlock_prices, load_vehicle_catalogue,
-    load_vehicle_equipment, load_vehicle_unlocks, CrewSlotPrice, EraRequirements,
-    ResearchEfficiencyData, UnlockDefinition, UnlockPrice,
+    load_vehicle_equipment, load_vehicle_repair, load_vehicle_unlocks, CrewSlotPrice,
+    EraRequirements, ResearchEfficiencyData, UnlockDefinition,
 };
+use crate::decor::{load_decor_catalogue, DecorShop};
 use crate::error::Result;
 use crate::game::GameFiles;
+use crate::items::{load_item_definitions, ItemCatalogue, MAX_PIECES_PER_PURCHASE};
 use crate::modifications::EquipmentCatalogue;
+use crate::repair::RepairRules;
 use crate::research::{ResearchRules, ResearchTuning, TechTree};
+use crate::unlocks::UnlockShop;
 
 pub struct GameData {
     pub tech_tree: TechTree,
-    pub unlock_prices: Vec<UnlockPrice>,
+    pub unlocks: UnlockShop,
     pub vehicle_unlocks: Vec<UnlockDefinition>,
     pub era_requirements: EraRequirements,
     pub crew_slot_prices: Vec<Option<CrewSlotPrice>>,
     pub research_points_per_golden_eagle: i64,
     pub crew_skills: CrewSkillCatalogue,
     pub equipment: EquipmentCatalogue,
+    pub repair: RepairRules,
+    pub items: ItemCatalogue,
+    pub decor: DecorShop,
     pub research_efficiency: ResearchEfficiencyData,
     pub research_tuning: ResearchTuning,
 }
@@ -34,15 +41,22 @@ impl GameData {
         let tech_tree = TechTree::new(&catalogue);
         let crew_skill_data = load_crew_skills(game)?;
         let equipment = EquipmentCatalogue::new(load_vehicle_equipment(game)?);
+        let repair = RepairRules::new(&load_vehicle_repair(game)?);
+        let items = ItemCatalogue::new(load_item_definitions(game)?, MAX_PIECES_PER_PURCHASE);
+        let decor = DecorShop::new(load_decor_catalogue(game)?);
+        let unlocks = UnlockShop::new(load_unlock_prices(game)?);
         Ok(Self {
             tech_tree,
-            unlock_prices: load_unlock_prices(game)?,
+            unlocks,
             vehicle_unlocks: load_vehicle_unlocks(game)?,
             era_requirements: load_era_requirements(game)?,
             crew_slot_prices: load_crew_slot_prices(game)?,
             research_points_per_golden_eagle: load_research_points_per_golden_eagle(game)?,
             crew_skills: CrewSkillCatalogue::new(&crew_skill_data),
             equipment,
+            repair,
+            items,
+            decor,
             research_efficiency: load_research_efficiency(game)?,
             research_tuning: ResearchTuning::default(),
         })

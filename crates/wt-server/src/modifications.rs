@@ -938,6 +938,543 @@ pub fn stock_and_refill_equipment(
     spent
 }
 
+/// The spare cap (`scripts weaponry/weaponryConsts.nut`).
+pub const MAX_SPARE_AMOUNT: i64 = 100;
+
+// ---------------------------------------------------------------------------------------
+// Buying modifications, spares and weapon presets
+// ---------------------------------------------------------------------------------------
+
+pub struct ModificationOrder {
+    pub vehicle: String,
+    pub modification: String,
+    /// Bought outright for golden eagles instead of after research.
+    pub outright: bool,
+    pub amount: i64,
+    pub offered: Price,
+}
+
+struct Purchase {
+    price: Price,
+    amount: i64,
+}
+
+pub fn outright_price(profile: &BlkBlock, vehicle: &str, modification: &ModificationFacts) -> i64 {
+    let required = modification.research_points;
+    if required <= 0 || modification.open_golden_eagles <= 0 {
+        return modification.open_golden_eagles;
+    }
+    let earned = crate::profile_rules::module_research_points(profile, vehicle, &modification.name)
+        .min(required);
+    (modification.open_golden_eagles * (required - earned) / required).max(1)
+}
+
+fn regular_purchase(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle: &str,
+    modification: &ModificationFacts,
+    amount: i64,
+) -> Option<Purchase> {
+    let record = crate::profile_rules::modification_record(profile, vehicle, &modification.name);
+    if let Some(record) = record {
+        if !is_counted(modification) || record.count + amount > modification.max_count {
+            return None;
+        }
+    } else if current_module_status(profile, catalogue, vehicle, &modification.name)
+        != Some(ModuleStatus::CAN_BUY)
+    {
+        return None;
+    }
+    if !is_counted(modification) && amount != 1 {
+        return None;
+    }
+    if is_counted(modification) && amount > modification.max_count {
+        return None;
+    }
+    Some(Purchase {
+        price: Price {
+            silver_lions: modification.silver_lions * amount,
+            golden_eagles: modification.golden_eagles * amount,
+        },
+        amount,
+    })
+}
+
+fn outright_purchase(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle: &str,
+    modification: &ModificationFacts,
+) -> Option<Purchase> {
+    if !is_researchable(modification) || modification.open_golden_eagles <= 0 {
+        return None;
+    }
+    let status = current_module_status(profile, catalogue, vehicle, &modification.name);
+    if status != Some(ModuleStatus::CAN_RESEARCH) && status != Some(ModuleStatus::CAN_BUY) {
+        return None;
+    }
+    Some(Purchase {
+        price: Price {
+            silver_lions: 0,
+            golden_eagles: outright_price(profile, vehicle, modification),
+        },
+        amount: 1,
+    })
+}
+
+fn add_to_record(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle: &str,
+    modification: &ModificationFacts,
+    purchase: &Purchase,
+) {
+    let record = crate::profile_rules::modification_record(profile, vehicle, &modification.name);
+    let enabled = record
+        .as_ref()
+        .map(|record| record.enabled)
+        .unwrap_or(modification.default_enabled);
+    crate::profile_rules::write_modification_record(
+        profile,
+        vehicle,
+        &modification.name,
+        ModificationRecord {
+            silver_lions_spent: record.as_ref().map(|r| r.silver_lions_spent).unwrap_or(0)
+                + purchase.price.silver_lions,
+            golden_eagles_spent: record.as_ref().map(|r| r.golden_eagles_spent).unwrap_or(0)
+                + purchase.price.golden_eagles,
+            enabled,
+            count: record.as_ref().map(|r| r.count).unwrap_or(0) + purchase.amount,
+        },
+    );
+    if enabled {
+        disable_exclusive_group_peers(profile, catalogue, vehicle, modification);
+    }
+    crate::profile_rules::remove_module_research(profile, vehicle, &modification.name);
+    if crate::profile_rules::module_research_target(profile, vehicle) == modification.name {
+        crate::profile_rules::set_module_research_target(profile, vehicle, "");
+    }
+}
+
+fn disable_exclusive_group_peers(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle: &str,
+    active: &ModificationFacts,
+) {
+    let Some(group) = &active.exclusive_group else {
+        return;
+    };
+    let Some(equipment) = catalogue.vehicle(vehicle) else {
+        return;
+    };
+    for peer in &equipment.modifications {
+        if peer.name == active.name || peer.exclusive_group.as_deref() != Some(group.as_str()) {
+            continue;
+        }
+        let Some(record) = crate::profile_rules::modification_record(profile, vehicle, &peer.name)
+        else {
+            continue;
+        };
+        if record.enabled {
+            crate::profile_rules::write_modification_record(
+                profile,
+                vehicle,
+                &peer.name,
+                ModificationRecord {
+                    enabled: false,
+                    ..record
+                },
+            );
+        }
+    }
+}
+
+pub fn buy_modification(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    order: &ModificationOrder,
+) -> RuleOutcome {
+    let Some(modification) = catalogue.modification(&order.vehicle, &order.modification) else {
+        return Err(Refusal::BadParams);
+    };
+    if !crate::profile::owns_vehicle(profile, &order.vehicle) || order.amount < 1 {
+        return Err(Refusal::BadParams);
+    }
+    let purchase = if order.outright {
+        outright_purchase(profile, catalogue, &order.vehicle, modification)
+    } else {
+        regular_purchase(
+            profile,
+            catalogue,
+            &order.vehicle,
+            modification,
+            order.amount,
+        )
+    };
+    let Some(purchase) = purchase else {
+        return Err(Refusal::NotAvailable);
+    };
+    if purchase.price.silver_lions != order.offered.silver_lions
+        || purchase.price.golden_eagles != order.offered.golden_eagles
+    {
+        return Err(Refusal::PriceChanged);
+    }
+    if !crate::profile_rules::can_afford(profile, purchase.price) {
+        return Err(Refusal::NotEnoughMoney);
+    }
+    crate::profile_rules::pay(profile, purchase.price);
+    add_to_record(profile, catalogue, &order.vehicle, modification, &purchase);
+    Ok(())
+}
+
+fn buy_all_entry(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle: &str,
+    modification: &ModificationFacts,
+    outright: bool,
+) -> Option<Purchase> {
+    let record = crate::profile_rules::modification_record(profile, vehicle, &modification.name);
+    let max_amount = modification.max_count.max(1);
+    if record.as_ref().map(|r| r.count).unwrap_or(0) >= max_amount {
+        return None;
+    }
+    let mut purchase: Option<Purchase> = None;
+    let open_price = if outright && is_researchable(modification) {
+        outright_price(profile, vehicle, modification)
+    } else {
+        0
+    };
+    if open_price > 0 {
+        purchase = Some(Purchase {
+            price: Price {
+                silver_lions: 0,
+                golden_eagles: open_price,
+            },
+            amount: 1,
+        });
+    }
+    let buyable = record.is_some()
+        || current_module_status(profile, catalogue, vehicle, &modification.name)
+            == Some(ModuleStatus::CAN_BUY);
+    if buyable && (modification.silver_lions > 0 || modification.golden_eagles > 0) {
+        if is_counted(modification) || modification.golden_eagles > 0 {
+            return None;
+        }
+        purchase = Some(Purchase {
+            price: Price {
+                silver_lions: modification.silver_lions,
+                golden_eagles: 0,
+            },
+            amount: 1,
+        });
+    }
+    purchase
+}
+
+pub fn buy_all_modifications(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle: &str,
+    outright: bool,
+    offered: Price,
+) -> RuleOutcome {
+    let Some(equipment) = catalogue.vehicle(vehicle) else {
+        return Err(Refusal::BadParams);
+    };
+    if !crate::profile::owns_vehicle(profile, vehicle) {
+        return Err(Refusal::BadParams);
+    }
+    let modifications = equipment.modifications.clone();
+    let mut purchases: Vec<(ModificationFacts, Purchase)> = Vec::new();
+    for modification in &modifications {
+        if let Some(purchase) = buy_all_entry(profile, catalogue, vehicle, modification, outright) {
+            purchases.push((modification.clone(), purchase));
+        }
+    }
+    let price = purchases.iter().fold(
+        Price {
+            silver_lions: 0,
+            golden_eagles: 0,
+        },
+        |sum, (_, purchase)| Price {
+            silver_lions: sum.silver_lions + purchase.price.silver_lions,
+            golden_eagles: sum.golden_eagles + purchase.price.golden_eagles,
+        },
+    );
+    if purchases.is_empty() {
+        return Err(Refusal::NotAvailable);
+    }
+    if price.silver_lions != offered.silver_lions || price.golden_eagles != offered.golden_eagles {
+        return Err(Refusal::PriceChanged);
+    }
+    if !crate::profile_rules::can_afford(profile, price) {
+        return Err(Refusal::NotEnoughMoney);
+    }
+    crate::profile_rules::pay(profile, price);
+    for (modification, purchase) in &purchases {
+        add_to_record(profile, catalogue, vehicle, modification, purchase);
+    }
+    Ok(())
+}
+
+/// Switches bought modifications on or off; enabling an exclusive-group modification
+/// unmounts its peers.
+pub fn enable_modifications(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    switches: &[(String, String, bool)],
+) -> RuleOutcome {
+    for (vehicle, modification, enabled) in switches {
+        let Some(record) =
+            crate::profile_rules::modification_record(profile, vehicle, modification)
+        else {
+            continue;
+        };
+        if record.enabled != *enabled {
+            crate::profile_rules::write_modification_record(
+                profile,
+                vehicle,
+                modification,
+                ModificationRecord {
+                    enabled: *enabled,
+                    ..record
+                },
+            );
+        }
+        if *enabled {
+            if let Some(facts) = catalogue.modification(vehicle, modification) {
+                disable_exclusive_group_peers(profile, catalogue, vehicle, facts);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn buy_spares(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle: &str,
+    amount: i64,
+    offered: Price,
+) -> RuleOutcome {
+    let Some(spare) = catalogue
+        .vehicle(vehicle)
+        .and_then(|equipment| equipment.spare.as_ref())
+    else {
+        return Err(Refusal::BadParams);
+    };
+    if !crate::profile::owns_vehicle(profile, vehicle) || amount < 1 {
+        return Err(Refusal::BadParams);
+    }
+    let owned = crate::profile_rules::vehicle_spare_count(profile, vehicle);
+    if owned + amount > MAX_SPARE_AMOUNT {
+        return Err(Refusal::NotAvailable);
+    }
+    let price = Price {
+        silver_lions: spare.silver_lions * amount,
+        golden_eagles: spare.golden_eagles * amount,
+    };
+    if price.silver_lions != offered.silver_lions || price.golden_eagles != offered.golden_eagles {
+        return Err(Refusal::PriceChanged);
+    }
+    if !crate::profile_rules::can_afford(profile, price) {
+        return Err(Refusal::NotEnoughMoney);
+    }
+    crate::profile_rules::pay(profile, price);
+    crate::profile_rules::set_vehicle_spare_count(profile, vehicle, owned + amount);
+    Ok(())
+}
+
+pub struct WeaponOrder {
+    pub vehicle: String,
+    pub weapon: String,
+    pub amount: i64,
+    pub offered: Price,
+}
+
+pub fn buy_weapons(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    order: &WeaponOrder,
+) -> RuleOutcome {
+    let Some(weapon) = catalogue.weapon(&order.vehicle, &order.weapon) else {
+        return Err(Refusal::BadParams);
+    };
+    if !crate::profile::owns_vehicle(profile, &order.vehicle) || order.amount < 1 {
+        return Err(Refusal::BadParams);
+    }
+    if !is_paid_weapon(weapon) {
+        return Err(Refusal::NotAvailable);
+    }
+    if !weapon
+        .requires
+        .iter()
+        .all(|required| crate::profile_rules::owns_modification(profile, &order.vehicle, required))
+    {
+        return Err(Refusal::NotAvailable);
+    }
+    let record = crate::profile_rules::weapon_record(profile, &order.vehicle, &order.weapon);
+    let held = record.as_ref().map(|r| r.count).unwrap_or(0);
+    if held + order.amount > weapon.max_count {
+        return Err(Refusal::NotAvailable);
+    }
+    let price = Price {
+        silver_lions: weapon.silver_lions * order.amount,
+        golden_eagles: weapon.golden_eagles * order.amount,
+    };
+    if price.silver_lions != order.offered.silver_lions
+        || price.golden_eagles != order.offered.golden_eagles
+    {
+        return Err(Refusal::PriceChanged);
+    }
+    if !crate::profile_rules::can_afford(profile, price) {
+        return Err(Refusal::NotEnoughMoney);
+    }
+    crate::profile_rules::pay(profile, price);
+    crate::profile_rules::write_weapon_record(
+        profile,
+        &order.vehicle,
+        &order.weapon,
+        WeaponRecord {
+            silver_lions_spent: record.as_ref().map(|r| r.silver_lions_spent).unwrap_or(0)
+                + price.silver_lions,
+            golden_eagles_spent: record.as_ref().map(|r| r.golden_eagles_spent).unwrap_or(0)
+                + price.golden_eagles,
+            count: held + order.amount,
+        },
+    );
+    Ok(())
+}
+
+/// Client limit (`scripts/weaponry/weaponryPresets.nut`).
+pub const MAX_CUSTOM_PRESETS: usize = 20;
+
+fn is_custom_preset_id(name: &str) -> bool {
+    name.strip_prefix("custom").is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn is_empty_block(block: &BlkBlock) -> bool {
+    block.params.is_empty() && block.blocks.is_empty()
+}
+
+fn has_param_type(block: &BlkBlock, name: &str, type_name: &str) -> bool {
+    find_param(block, name).is_some_and(|param| param.value.type_name() == type_name)
+}
+
+fn is_valid_weapon_slot(block: &BlkBlock) -> bool {
+    block.name == "Weapon"
+        && block.blocks.is_empty()
+        && block.params.len() == 2
+        && has_param_type(block, "preset", "string")
+        && has_param_type(block, "slot", "int")
+}
+
+fn is_valid_infantry_soldier(block: &BlkBlock) -> bool {
+    block.name == "soldier"
+        && block.params.len() == 1
+        && has_param_type(block, "index", "int")
+        && block.blocks.iter().all(|weapon| {
+            weapon.name == "weapon"
+                && weapon.blocks.is_empty()
+                && weapon.params.len() == 2
+                && has_param_type(weapon, "slot", "int")
+                && has_param_type(weapon, "preset", "string")
+        })
+}
+
+fn is_valid_preset_payload(preset: &BlkBlock) -> bool {
+    preset.params.len() == 1
+        && has_param_type(preset, "name", "string")
+        && preset
+            .blocks
+            .iter()
+            .all(|sub| is_valid_weapon_slot(sub) || is_valid_infantry_soldier(sub))
+}
+
+fn validate_vehicle_presets(
+    profile: &BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    vehicle_block: &BlkBlock,
+) -> RuleOutcome {
+    let name = vehicle_block.name.to_string_lossy().into_owned();
+    if name.is_empty() || !vehicle_block.params.is_empty() || catalogue.vehicle(&name).is_none() {
+        return Err(Refusal::BadParams);
+    }
+    if !crate::profile::owns_vehicle(profile, &name)
+        || catalogue.weapon(&name, "custom_presets").is_none()
+    {
+        return Err(Refusal::NotAvailable);
+    }
+    let mut projected: std::collections::HashSet<String> =
+        crate::profile_rules::vehicle_weapon_presets(profile, &name)
+            .into_iter()
+            .map(|preset| preset.name.to_string_lossy().into_owned())
+            .collect();
+    if vehicle_block.blocks.is_empty() {
+        return Ok(());
+    }
+    for preset_block in &vehicle_block.blocks {
+        let preset_name = preset_block.name.to_string_lossy().into_owned();
+        if !is_custom_preset_id(&preset_name) {
+            return Err(Refusal::BadParams);
+        }
+        if is_empty_block(preset_block) {
+            projected.remove(&preset_name);
+            continue;
+        }
+        if !is_valid_preset_payload(preset_block) {
+            return Err(Refusal::BadParams);
+        }
+        projected.insert(preset_name);
+    }
+    if projected.len() <= MAX_CUSTOM_PRESETS {
+        Ok(())
+    } else {
+        Err(Refusal::NotAvailable)
+    }
+}
+
+fn apply_vehicle_presets(profile: &mut BlkBlock, vehicle_block: &BlkBlock) {
+    let name = vehicle_block.name.to_string_lossy().into_owned();
+    if vehicle_block.blocks.is_empty() {
+        crate::profile_rules::clear_vehicle_weapon_presets(profile, &name);
+        return;
+    }
+    for preset_block in &vehicle_block.blocks {
+        if is_empty_block(preset_block) {
+            crate::profile_rules::delete_vehicle_weapon_preset(
+                profile,
+                &name,
+                &preset_block.name.to_string_lossy(),
+            );
+        } else {
+            crate::profile_rules::upsert_vehicle_weapon_preset(profile, &name, preset_block);
+        }
+    }
+}
+
+pub fn save_weapon_presets(
+    profile: &mut BlkBlock,
+    catalogue: &EquipmentCatalogue,
+    request: &BlkBlock,
+) -> RuleOutcome {
+    if !request.params.is_empty() || request.blocks.is_empty() {
+        return Err(Refusal::BadParams);
+    }
+    for vehicle_block in &request.blocks {
+        validate_vehicle_presets(profile, catalogue, vehicle_block)?;
+    }
+    for vehicle_block in &request.blocks {
+        apply_vehicle_presets(profile, vehicle_block);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1099,6 +1636,85 @@ mod tests {
             2
         );
         assert_eq!(crate::profile::silver_lions(&profile), 9_930);
+    }
+
+    #[test]
+    fn buying_modifications_checks_status_price_and_money() {
+        let mut cannon = modification("cannon", 0, 0, 1_000, 1, false);
+        cannon.open_golden_eagles = 0;
+        let equipment = VehicleEquipment {
+            vehicle: "v".to_string(),
+            tier_requirements: vec![0, 0, 0, 0],
+            modifications: vec![cannon],
+            weapons: Vec::new(),
+            spare: Some(crate::datasets::SparePrice {
+                silver_lions: 200,
+                golden_eagles: 0,
+            }),
+        };
+        let catalogue = EquipmentCatalogue::new(vec![equipment]);
+        let mut profile = profile();
+        refresh_module_state(&mut profile, &catalogue);
+
+        let wrong_price = ModificationOrder {
+            vehicle: "v".to_string(),
+            modification: "cannon".to_string(),
+            outright: false,
+            amount: 1,
+            offered: Price {
+                silver_lions: 999,
+                golden_eagles: 0,
+            },
+        };
+        assert_eq!(
+            buy_modification(&mut profile, &catalogue, &wrong_price),
+            Err(Refusal::PriceChanged)
+        );
+        let order = ModificationOrder {
+            offered: Price {
+                silver_lions: 1_000,
+                golden_eagles: 0,
+            },
+            ..wrong_price
+        };
+        assert_eq!(buy_modification(&mut profile, &catalogue, &order), Ok(()));
+        assert_eq!(crate::profile::silver_lions(&profile), 9_000);
+        assert!(crate::profile_rules::owns_modification(
+            &profile, "v", "cannon"
+        ));
+        assert_eq!(
+            buy_modification(&mut profile, &catalogue, &order),
+            Err(Refusal::NotAvailable)
+        );
+
+        assert_eq!(
+            buy_spares(
+                &mut profile,
+                &catalogue,
+                "v",
+                2,
+                Price {
+                    silver_lions: 400,
+                    golden_eagles: 0,
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(crate::profile_rules::vehicle_spare_count(&profile, "v"), 2);
+        assert_eq!(crate::profile::silver_lions(&profile), 8_600);
+        assert_eq!(
+            buy_spares(
+                &mut profile,
+                &catalogue,
+                "v",
+                99,
+                Price {
+                    silver_lions: 19_800,
+                    golden_eagles: 0,
+                }
+            ),
+            Err(Refusal::NotAvailable)
+        );
     }
 
     #[test]

@@ -21,6 +21,7 @@ const ACE: i32 = 2;
 pub struct CrewSkillCatalogue {
     skills: HashMap<String, SkillFacts>,
     packs: HashMap<String, SkillPointPack>,
+    pack_order: Vec<String>,
     training: HashMap<String, CrewTrainingPrices>,
     ace_discount_stages: Vec<AceDiscountStage>,
 }
@@ -33,13 +34,18 @@ impl CrewSkillCatalogue {
                 skills.insert(format!("{}/{}", page.name, skill.name), skill.clone());
             }
         }
+        let mut packs = HashMap::new();
+        let mut pack_order = Vec::new();
+        for pack in &data.packs {
+            if !packs.contains_key(&pack.name) {
+                pack_order.push(pack.name.clone());
+            }
+            packs.insert(pack.name.clone(), pack.clone());
+        }
         Self {
             skills,
-            packs: data
-                .packs
-                .iter()
-                .map(|pack| (pack.name.clone(), pack.clone()))
-                .collect(),
+            packs,
+            pack_order,
             training: data
                 .training
                 .iter()
@@ -58,7 +64,9 @@ impl CrewSkillCatalogue {
     }
 
     pub fn packs(&self) -> impl Iterator<Item = &SkillPointPack> {
-        self.packs.values()
+        self.pack_order
+            .iter()
+            .filter_map(|name| self.packs.get(name))
     }
 
     pub fn training(&self, vehicle: &str) -> Option<&CrewTrainingPrices> {

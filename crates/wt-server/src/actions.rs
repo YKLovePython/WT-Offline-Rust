@@ -147,6 +147,27 @@ impl CharActions {
             "cln_upgrade_crew" => self.upgrade_crew(context),
             "cln_purchase_skill_points" => self.purchase_skill_points(context),
             "cln_specialize_crew" => self.specialize_crew(context),
+            "cln_buy_modification" => self.buy_modification(context),
+            "cln_buy_all_modification" => self.buy_all_modification(context),
+            "cln_buy_spare_aircrafts" => self.buy_spare_aircrafts(context),
+            "cln_buy_weapon" => self.buy_weapon(context),
+            "cln_enable_modifications" => self.enable_modifications(context),
+            "cln_save_weapon_presets" => self.save_weapon_presets(context),
+            "cln_buy_unlock" => self.buy_unlock(context),
+            "cln_buy_resource" => self.buy_resource(context),
+            "cln_save_decals" => self.save_decor_layouts(context, "decals"),
+            "cln_save_attachables" => self.save_decor_layouts(context, "attachables"),
+            "cln_buy_item" => self.buy_item(context),
+            "cln_set_current_booster" => self.activate_booster(context),
+            "cln_set_current_personal_discount" => self.activate_discount(context),
+            "cln_set_current_wager" => self.start_wager(context),
+            "cln_apply_spare_item" => self.apply_spare_item(context),
+            "cln_select_title" => self.select_title(context),
+            "cln_save_pilot_appearance" => self.save_pilot_appearance(context),
+            "cln_save_profile_showcase" => self.save_profile_showcase(context),
+            "cln_get_showcases" => self.get_showcases(context),
+            "cln_get_users_terse_info" => self.users_terse_info(context),
+            "cln_get_price_ex" => self.price_ex(),
             _ => CharAnswer::Data(empty_block("")),
         }
     }
@@ -652,6 +673,336 @@ impl CharActions {
                 crew::specialize_crew(profile, &data.crew_skills, *crew_id, vehicle)
             },
         )
+    }
+
+    fn offered_price(payload: &BlkBlock) -> Price {
+        Price {
+            silver_lions: int_field(payload, "cost").unwrap_or(0),
+            golden_eagles: int_field(payload, "costGold").unwrap_or(0),
+        }
+    }
+
+    fn buy_modification(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some(modifications::ModificationOrder {
+                    vehicle: string_field(payload, "aircraft")?.to_string(),
+                    modification: string_field(payload, "modification")?.to_string(),
+                    outright: bool_field(payload, "open").unwrap_or(false),
+                    amount: int_field(payload, "count").unwrap_or(1),
+                    offered: Self::offered_price(payload),
+                })
+            },
+            |profile, order, data| modifications::buy_modification(profile, &data.equipment, order),
+        )
+    }
+
+    fn buy_all_modification(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "unit")?.to_string(),
+                    bool_field(payload, "forceOpen").unwrap_or(false),
+                    Self::offered_price(payload),
+                ))
+            },
+            |profile, (vehicle, outright, offered), data| {
+                modifications::buy_all_modifications(
+                    profile,
+                    &data.equipment,
+                    vehicle,
+                    *outright,
+                    *offered,
+                )
+            },
+        )
+    }
+
+    fn buy_spare_aircrafts(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "aircraft")?.to_string(),
+                    int_field(payload, "count").unwrap_or(1),
+                    Self::offered_price(payload),
+                ))
+            },
+            |profile, (vehicle, amount, offered), data| {
+                modifications::buy_spares(profile, &data.equipment, vehicle, *amount, *offered)
+            },
+        )
+    }
+
+    fn buy_weapon(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some(modifications::WeaponOrder {
+                    vehicle: string_field(payload, "aircraft")?.to_string(),
+                    weapon: string_field(payload, "weapon")?.to_string(),
+                    amount: int_field(payload, "count").unwrap_or(1),
+                    offered: Self::offered_price(payload),
+                })
+            },
+            |profile, order, data| modifications::buy_weapons(profile, &data.equipment, order),
+        )
+    }
+
+    fn enable_modifications(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                let mut switches = Vec::new();
+                for vehicle in &payload.blocks {
+                    let vehicle_name = vehicle.name.to_string_lossy().into_owned();
+                    for param in &vehicle.params {
+                        if let BlkValue::Bool(enabled) = &param.value {
+                            switches.push((
+                                vehicle_name.clone(),
+                                param.name.to_string_lossy().into_owned(),
+                                *enabled,
+                            ));
+                        }
+                    }
+                }
+                Some(switches)
+            },
+            |profile, switches, data| {
+                modifications::enable_modifications(profile, &data.equipment, switches)
+            },
+        )
+    }
+
+    fn save_weapon_presets(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| Some(payload.clone()),
+            |profile, request, data| {
+                modifications::save_weapon_presets(profile, &data.equipment, request)
+            },
+        )
+    }
+
+    fn buy_unlock(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "name")?.to_string(),
+                    Price {
+                        silver_lions: int_field(payload, "wpCost").unwrap_or(0),
+                        golden_eagles: int_field(payload, "goldCost").unwrap_or(0),
+                    },
+                ))
+            },
+            |profile, (name, offered), data| {
+                crate::unlocks::buy_unlock(profile, &data.unlocks, name, *offered)
+            },
+        )
+    }
+
+    fn buy_resource(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                let name = string_field(payload, "name")?;
+                let kind = crate::decor::DecorKind::parse(string_field(payload, "type")?)?;
+                let vehicle = string_field(payload, "unitName").unwrap_or("");
+                Some((
+                    kind,
+                    crate::decor::decor_key(kind, name, vehicle),
+                    Self::offered_price(payload),
+                ))
+            },
+            |profile, (kind, key, offered), data| {
+                crate::decor::buy_decoration(profile, &data.decor, *kind, key, *offered)
+            },
+        )
+    }
+
+    fn save_decor_layouts(&self, context: &ActionContext<'_>, kind: &'static str) -> CharAnswer {
+        self.with_account(context, |account| {
+            let Some(payload) = context.payload else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let profile = self.profiles.update(&account.user_id, |saved| {
+                crate::profile_rules::save_decor_layouts(saved, kind, payload);
+            })?;
+            Ok(CharAnswer::Data(crate::profile_rules::decor_layouts(
+                &profile, kind,
+            )))
+        })
+    }
+
+    fn buy_item(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "name")?.to_string(),
+                    int_field(payload, "count")?,
+                    Self::offered_price(payload),
+                ))
+            },
+            |profile, (name, pieces, offered), data| {
+                crate::items::buy_item(
+                    profile,
+                    &data.items,
+                    name,
+                    *pieces,
+                    *offered,
+                    crate::profile::server_time_now(),
+                )
+            },
+        )
+    }
+
+    fn activate_booster(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| Some(string_field(payload, "name")?.to_string()),
+            |profile, uid, _data| crate::items::activate_booster(profile, uid),
+        )
+    }
+
+    fn activate_discount(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| Some(string_field(payload, "name")?.to_string()),
+            |profile, uid, data| {
+                crate::items::activate_discount(
+                    profile,
+                    &data.items,
+                    uid,
+                    crate::profile::server_time_now(),
+                )
+            },
+        )
+    }
+
+    fn start_wager(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "name")?.to_string(),
+                    int_field(payload, "wager")?,
+                ))
+            },
+            |profile, (uid, stake), data| {
+                crate::items::start_wager(profile, &data.items, uid, *stake)
+            },
+        )
+    }
+
+    fn apply_spare_item(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "uid")?.to_string(),
+                    string_field(payload, "unit")?.to_string(),
+                    int_field(payload, "useItemsCount")?,
+                ))
+            },
+            |profile, (uid, vehicle, pieces), data| {
+                crate::items::apply_universal_spares(
+                    profile,
+                    &data.items,
+                    &data.tech_tree,
+                    uid,
+                    vehicle,
+                    *pieces,
+                )
+            },
+        )
+    }
+
+    fn select_title(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| Some(string_field(payload, "name")?.to_string()),
+            |profile, title, _data| crate::player_card::choose_title(profile, title),
+        )
+    }
+
+    fn save_pilot_appearance(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                let choices: Vec<(String, String)> = payload
+                    .params
+                    .iter()
+                    .filter_map(|param| match &param.value {
+                        BlkValue::String(value) => Some((
+                            param.name.to_string_lossy().into_owned(),
+                            value.as_str()?.to_string(),
+                        )),
+                        _ => None,
+                    })
+                    .collect();
+                Some(choices)
+            },
+            |profile, choices, _data| crate::player_card::save_appearance(profile, choices),
+        )
+    }
+
+    fn save_profile_showcase(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| Some(payload.clone()),
+            |profile, request, _data| crate::player_card::save_showcase(profile, request),
+        )
+    }
+
+    fn get_showcases(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            let data = self.data.get()?;
+            let profile = self.profiles.profile_of(&account.user_id)?;
+            Ok(CharAnswer::Data(crate::player_card::showcases_answer(
+                &profile,
+                &data.tech_tree,
+            )))
+        })
+    }
+
+    fn users_terse_info(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |_account| {
+            let list = context
+                .payload
+                .and_then(|payload| string_field(payload, "usersList"))
+                .or_else(|| context.request.header("usersList"))
+                .map(str::to_string);
+            let Some(list) = list else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let uids: Vec<String> = list
+                .split(';')
+                .filter(|uid| !uid.is_empty())
+                .map(str::to_string)
+                .collect();
+            let data = self.data.get()?;
+            let answer = crate::player_card::terse_info(
+                &uids,
+                &self.accounts,
+                &self.profiles,
+                &data.tech_tree,
+            )?;
+            Ok(CharAnswer::Data(answer))
+        })
+    }
+
+    fn price_ex(&self) -> CharAnswer {
+        match self.data.get() {
+            Ok(data) => CharAnswer::Data(crate::price_table::build_price_table(&data)),
+            Err(error) => {
+                eprintln!("[char] building the price table failed: {error}");
+                CharAnswer::Error("INTERNAL_ERROR")
+            }
+        }
     }
 
     fn with_account(

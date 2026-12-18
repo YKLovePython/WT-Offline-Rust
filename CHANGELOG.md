@@ -40,8 +40,17 @@
   actions (`cln_set_researchable`, `cln_reset_researchable`, `cln_convert_exp`,
   `cln_move_exp_to_unit`, `cln_move_exp_to_module`, `cln_buy_aircraft`, `cln_buy_slot`,
   `cln_bulk_train_aircraft`, `cln_train_aircraft`, `cln_upgrade_crew`,
-  `cln_purchase_skill_points`, `cln_specialize_crew`) are implemented. Other char actions
-  still receive an empty BLK until their rules are ported.
+  `cln_purchase_skill_points`, `cln_specialize_crew`) are implemented, together with
+  modification/weapon/spare purchases and presets (`cln_buy_modification`,
+  `cln_buy_all_modification`, `cln_buy_spare_aircrafts`, `cln_buy_weapon`,
+  `cln_enable_modifications`, `cln_save_weapon_presets`), unlocks and decorations
+  (`cln_buy_unlock`, `cln_buy_resource`, `cln_save_decals`, `cln_save_attachables`), classic
+  items (`cln_buy_item`, `cln_set_current_booster`, `cln_set_current_personal_discount`,
+  `cln_set_current_wager`, `cln_apply_spare_item`), the player card and showcase
+  (`cln_select_title`, `cln_save_pilot_appearance`, `cln_save_profile_showcase`,
+  `cln_get_showcases`, `cln_get_users_terse_info`) and the `cln_get_price_ex` price table.
+  Profile refresh also expires old items and repairs damaged vehicles over time. Other char
+  actions still receive an empty BLK until their rules are ported.
 - Synthetic PE tests for locating, captures, fixups and verified writes, plus opt-in
   real-data tests that rewrite the stock `char` and `aces` packs. Server tests cover the
   HTTP parser, account store, sign-in, registration checks and a full TLS request.
