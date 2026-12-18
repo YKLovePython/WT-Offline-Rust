@@ -55,16 +55,22 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "target/${{ matrix.target }}/release/wtools.exe", "build/native/wto_ws.dll" -DestinationPath "${{ matrix.archive }}"
+          Copy-Item LICENSE, NOTICE.md -Destination "target/${{ matrix.target }}/release"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/wtools.exe", "build/native/wto_ws.dll", "target/${{ matrix.target }}/release/LICENSE", "target/${{ matrix.target }}/release/NOTICE.md" -DestinationPath "${{ matrix.archive }}"
+          $hash = (Get-FileHash "${{ matrix.archive }}" -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${{ matrix.archive }}" | Set-Content "${{ matrix.archive }}.sha256" -Encoding ascii
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" wtools
+          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" wtools LICENSE NOTICE.md
+          sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
 
       - name: Upload to release
         uses: softprops/action-gh-release@v3
         with:
-          files: ${{ matrix.archive }}
+          files: |
+            ${{ matrix.archive }}
+            ${{ matrix.archive }}.sha256
           generate_release_notes: true
