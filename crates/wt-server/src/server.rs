@@ -87,6 +87,9 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
         &options.data_folder,
     ));
     let actions = Arc::new(CharActions::new(accounts.clone(), profiles, cloud, data));
+    let matching = Arc::new(crate::matching::MatchingService::new(Some(
+        accounts.clone(),
+    )));
 
     let router = Arc::new(Router::new(vec![
         Arc::new(WebUiService),
@@ -114,9 +117,11 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
                         let guard = connections.add(&stream);
                         let router = router.clone();
                         let tls = tls.clone();
+                        let matching = matching.clone();
                         thread::spawn(move || {
                             let _guard = guard;
-                            if let Err(error) = handle_connection(stream, router, tls, log_requests)
+                            if let Err(error) =
+                                handle_connection(stream, router, tls, matching, log_requests)
                             {
                                 if log_requests {
                                     eprintln!("connection: {error}");

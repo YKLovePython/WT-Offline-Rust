@@ -99,6 +99,7 @@ pub fn handle_connection(
     stream: TcpStream,
     router: Arc<Router>,
     tls: Arc<ServerConfig>,
+    matching: Arc<crate::matching::MatchingService>,
     log_requests: bool,
 ) -> io::Result<()> {
     let _ = stream.set_nodelay(true);
@@ -115,8 +116,7 @@ pub fn handle_connection(
         return serve_http(&mut stream, &router, log_requests);
     }
     if first[0] == MATCHING_PACKET {
-        // The matching protocol comes with battles; until then the client sees a closed port.
-        return Ok(());
+        return crate::matching::handle_matching(stream, matching, log_requests);
     }
     if starts_irc(&first[..peeked]) {
         return Ok(());

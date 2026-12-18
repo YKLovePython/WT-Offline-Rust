@@ -374,6 +374,46 @@ fn price_table_decals_and_showcase_actions_work() {
     );
 }
 
+#[test]
+fn the_same_port_answers_matching_packets() {
+    let (_folder, server) = server();
+    let addr = server.local_addr();
+    let message = wt_server::matching::MatchingMessage {
+        kind: wt_server::matching::MESSAGE_KIND_REQUEST,
+        json: serde_json::json!({
+            "id": 7,
+            "type": 52,
+            "data": { "name": "wtmm_static.fetch_clusters_list", "data": {} },
+        }),
+    };
+    let packet =
+        wt_server::matching::encode_packet(&wt_server::matching::encode_message(&message)).unwrap();
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(&packet).unwrap();
+    let mut reader = wt_server::matching::PacketReader::new();
+    let mut buffer = [0u8; 4096];
+    let mut answer = None;
+    while answer.is_none() {
+        let read = stream.read(&mut buffer).unwrap();
+        assert!(read > 0, "connection closed before the answer");
+        reader.append(&buffer[..read]);
+        answer = reader.next_packet().unwrap();
+    }
+    let message = wt_server::matching::decode_message(&answer.unwrap().payload).unwrap();
+    assert_eq!(message.kind, wt_server::matching::MESSAGE_KIND_ANSWER);
+    assert_eq!(message.json["id"], 7);
+    assert_eq!(
+        message.json["data"]["data"]["clusters"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
 fn tls_connect(
     addr: std::net::SocketAddr,
 ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
