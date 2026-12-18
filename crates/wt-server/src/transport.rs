@@ -100,6 +100,7 @@ pub fn handle_connection(
     router: Arc<Router>,
     tls: Arc<ServerConfig>,
     matching: Arc<crate::matching::MatchingService>,
+    irc: Arc<crate::chat::IrcServer>,
     log_requests: bool,
 ) -> io::Result<()> {
     let _ = stream.set_nodelay(true);
@@ -118,18 +119,11 @@ pub fn handle_connection(
     if first[0] == MATCHING_PACKET {
         return crate::matching::handle_matching(stream, matching, log_requests);
     }
-    if starts_irc(&first[..peeked]) {
-        return Ok(());
+    if crate::chat::starts_irc_handshake(&first[..peeked]) {
+        return crate::chat::handle_irc_connection(stream, irc, log_requests);
     }
     let mut stream = BufStream::new(stream);
     serve_http(&mut stream, &router, log_requests)
-}
-
-fn starts_irc(first: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(&first[..first.len().min(5)]).to_ascii_uppercase();
-    ["PASS ", "NICK ", "USER ", "CAP ", "PING ", "QUIT"]
-        .iter()
-        .any(|command| text.starts_with(command) || text.trim_end() == command.trim_end())
 }
 
 /// The address a listener bound to port 0 actually got.

@@ -8,10 +8,12 @@
 pub mod accounts;
 pub mod actions;
 pub mod char;
+pub mod chat;
 pub mod cloud_settings;
 pub mod crew;
 pub mod datasets;
 pub mod decor;
+pub mod dldata;
 pub mod error;
 pub mod game;
 pub mod game_data;
@@ -46,12 +48,14 @@ pub use accounts::{
 };
 pub use actions::{decode_payload, ActionContext, CharActions, CharAnswer};
 pub use char::CharService;
+pub use chat::IrcServer;
 pub use cloud_settings::{
     build_container_blk, compute_content_hash, is_pbbd_stream, parse_pbbd_bulk_uploads,
     unpack_cloud_blk, CloudSettingsStore, GblkUpload,
 };
 pub use crew::CrewSkillCatalogue;
 pub use decor::{DecorKind, DecorShop};
+pub use dldata::DownloadableContentService;
 pub use error::{Result, ServerError};
 pub use game::{GameFiles, GamePack, CHAR_PACK};
 pub use game_data::{GameData, GameDataCache};

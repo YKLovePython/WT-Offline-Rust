@@ -96,12 +96,14 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
         Some(accounts.clone()),
         Some(data),
     ));
+    let irc = Arc::new(crate::chat::IrcServer::new());
 
     let router = Arc::new(Router::new(vec![
         Arc::new(WebUiService),
         Arc::new(RegistrationService::new(accounts.clone())),
         Arc::new(LoginService::new(accounts)?),
         Arc::new(CharService::new(actions)),
+        Arc::new(crate::dldata::DownloadableContentService),
     ]));
 
     let listener = TcpListener::bind((LOOPBACK, options.port))?;
@@ -124,10 +126,11 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
                         let router = router.clone();
                         let tls = tls.clone();
                         let matching = matching.clone();
+                        let irc = irc.clone();
                         thread::spawn(move || {
                             let _guard = guard;
                             if let Err(error) =
-                                handle_connection(stream, router, tls, matching, log_requests)
+                                handle_connection(stream, router, tls, matching, irc, log_requests)
                             {
                                 if log_requests {
                                     eprintln!("connection: {error}");
