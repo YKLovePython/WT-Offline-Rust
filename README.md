@@ -122,7 +122,8 @@ wtools game-copy "...\War Thunder" "D:\WT-Copy"
 
 ```powershell
 # 启动服务器；端口要和 patch-apply 写入的一致
-wtools serve --data D:\WT-Data --port 47115
+wtools serve --game "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
+  --data D:\WT-Data --port 47115
 
 # 也可以在命令行直接建账号（不加 --password 时从标准输入读取）
 wtools account-add --data D:\WT-Data player Player
@@ -132,8 +133,10 @@ wtools account-add --data D:\WT-Data player Player
 `D:\WT-Data\accounts.json`，TLS 证书在首次启动时生成到 `D:\WT-Data\tls\`（只出示给游戏，
 不装进系统证书库）。`--verbose` 会打印每个请求。
 
-目前服务器能回答健康检查、注册、登录（yuplay2 的 session token + JWT）和任意 char 动作的
-空 BLK；角色、存档、商店和战斗逻辑在后续阶段迁移。
+服务器能回答健康检查、注册、登录（yuplay2 的 session token + JWT），并从 `--game` 指定的
+游戏包读取新玩家模板和免费预备载具。登录后档案按账号保存到 `saves/<userId>/profile.blk`；
+初始元数据、玩家档案、客户端设置更新、EULA 接受和首次载具选择已实现，尚未迁移的 char
+动作仍返回空 BLK。商店和战斗逻辑在后续阶段迁移。
 
 ## 构建与测试
 

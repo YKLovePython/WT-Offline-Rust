@@ -1,30 +1,23 @@
 //! The char service: profiles and player actions.
 //!
 //! The client names the action in the request header `action` and identifies the player by
-//! `uidhint`, the user id from the sign-in answer. An action with no handler yet gets a data
-//! answer holding an empty BLK; the client's `handleReqResult` accepts any 200 answer that is
-//! not `!ERROR:` or `!RETRY`, so this lets the client continue and shows what it asks for next.
+//! `uidhint`, the user id from the sign-in answer. The action handlers live in
+//! [`crate::actions`]; an action with no handler gets a data answer holding an empty BLK, which
+//! the client accepts, so it continues and reveals what it asks for next.
 
-use wt_blk::{empty_block, encode_blk};
+use std::sync::Arc;
 
+use crate::actions::{decode_payload, ActionContext, CharActions};
 use crate::http::{Request, Response};
 use crate::router::Service;
 
-/// A data answer of the char service starts with one byte naming the compression method;
-/// `i` means "not compressed".
-const MARKER_NONE: u8 = b'i';
-
-pub struct CharService;
-
-impl CharService {
-    pub fn new() -> Self {
-        Self
-    }
+pub struct CharService {
+    actions: Arc<CharActions>,
 }
 
-impl Default for CharService {
-    fn default() -> Self {
-        Self::new()
+impl CharService {
+    pub fn new(actions: Arc<CharActions>) -> Self {
+        Self { actions }
     }
 }
 
@@ -37,15 +30,14 @@ impl Service for CharService {
         request.original_host.as_deref().is_some_and(is_char_host)
     }
 
-    fn handle(&self, _request: &Request) -> Response {
-        let encoded = match encode_blk(&empty_block("")) {
-            Ok(encoded) => encoded,
-            Err(error) => return Response::text(500, format!("empty BLK: {error}")),
+    fn handle(&self, request: &Request) -> Response {
+        let payload = decode_payload(&request.body);
+        let context = ActionContext {
+            request,
+            payload: payload.as_ref(),
         };
-        let mut body = Vec::with_capacity(encoded.len() + 1);
-        body.push(MARKER_NONE);
-        body.extend_from_slice(&encoded);
-        Response::bytes(200, "application/octet-stream", body)
+        let action = request.header("action").unwrap_or("");
+        self.actions.dispatch(action, &context).into_response()
     }
 }
 
@@ -81,7 +73,7 @@ mod tests {
 
     #[test]
     fn only_char_hosts_are_accepted() {
-        let service = CharService::new();
+        let service = service();
         assert!(service.accepts(&request(Some("char-lw-01.warthunder.com"))));
         assert!(service.accepts(&request(Some("char-2.warthunder.com"))));
         assert!(!service.accepts(&request(Some("login.gaijin.net"))));
@@ -91,12 +83,29 @@ mod tests {
 
     #[test]
     fn an_unknown_action_answers_an_empty_blk() {
-        let service = CharService::new();
+        let service = service();
         let response = service.handle(&request(Some("char-lw-01.warthunder.com")));
         assert_eq!(response.status, 200);
-        assert_eq!(response.body.first(), Some(&MARKER_NONE));
+        assert_eq!(response.body.first(), Some(&b'i'));
         let decoded = wt_blk::decode_blk(&response.body[1..], None).unwrap();
         assert!(decoded.blocks.is_empty());
         assert!(decoded.params.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_user_is_not_authorised_for_the_profile() {
+        let service = service();
+        let mut request = request(Some("char-lw-01.warthunder.com"));
+        request.headers[0].1 = "cln_upd_entitlements_full".to_string();
+        let response = service.handle(&request);
+        assert_eq!(response.body, b"!ERROR:AUTH_REQ_ERROR");
+    }
+
+    fn service() -> CharService {
+        let folder = tempfile::tempdir().unwrap();
+        let accounts = Arc::new(crate::accounts::AccountStore::load(folder.path()).unwrap());
+        let game = Arc::new(crate::game::GameFiles::new(None));
+        let profiles = Arc::new(crate::profiles::PlayerProfiles::open(folder.path(), game));
+        CharService::new(Arc::new(CharActions::new(accounts, profiles)))
     }
 }

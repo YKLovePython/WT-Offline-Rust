@@ -11,12 +11,61 @@ fn server() -> (tempfile::TempDir, wt_server::RunningServer) {
     let folder = tempfile::tempdir().unwrap();
     let server = start_server(ServerOptions {
         data_folder: folder.path().to_path_buf(),
-        game_folder: None,
+        game_folder: std::env::var_os("WT_GAME_DIR").map(Into::into),
         port: 0,
         log_requests: false,
     })
     .unwrap();
     (folder, server)
+}
+
+#[test]
+fn profile_action_uses_the_game_template_and_persists_the_save() {
+    let Some(game_folder) = std::env::var_os("WT_GAME_DIR") else {
+        return;
+    };
+    let (folder, server) = server();
+    let addr = server.local_addr();
+
+    let registration = r#"{"login":"profile-player","password":"secret","nick":"Profile"}"#;
+    let (_, body) = split(&http(
+        addr,
+        &format!(
+            "POST /_wto/register HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{registration}",
+            registration.len()
+        ),
+    ));
+    let registered: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let user_id = registered["userId"].as_str().unwrap();
+    let response = http(
+        addr,
+        &format!(
+            "POST /char-lw-01.warthunder.com/char HTTP/1.1\r\nHost: {addr}\r\nAction: cln_upd_entitlements_full\r\nUidhint: {user_id}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    let (head, body) = split(&response);
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    assert_eq!(body.first(), Some(&b'i'));
+    let profile = wt_blk::decode_blk(&body[1..], None).unwrap();
+    assert_eq!(
+        wt_server::profile::string_field(&profile, "charDrivenNick"),
+        Some("Profile")
+    );
+    assert_eq!(wt_server::profile::silver_lions(&profile), 150_000);
+    assert!(wt_server::profile::owned_vehicles(&profile).len() > 20);
+
+    let saved = folder
+        .path()
+        .join("saves")
+        .join(user_id)
+        .join("profile.blk");
+    assert!(
+        saved.is_file(),
+        "save was not written using game folder {}",
+        game_folder.to_string_lossy()
+    );
+    let persisted = wt_blk::decode_blk(&std::fs::read(saved).unwrap(), None).unwrap();
+    assert_eq!(wt_server::profile::silver_lions(&persisted), 150_000);
 }
 
 fn http(addr: std::net::SocketAddr, request: &str) -> Vec<u8> {

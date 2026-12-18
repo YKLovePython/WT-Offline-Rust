@@ -131,7 +131,8 @@ client. Player data folders (`.game_logs`, `cache`, `replays`, `screenshots`,
 
 ```powershell
 # Start the server; the port must match the one patch-apply wrote into the copy
-wtools serve --data D:\WT-Data --port 47115
+wtools serve --game "C:\Program Files (x86)\Steam\steamapps\common\War Thunder" `
+  --data D:\WT-Data --port 47115
 
 # Or create an account from the command line (reads the password from stdin without --password)
 wtools account-add --data D:\WT-Data player Player
@@ -142,9 +143,12 @@ in `D:\WT-Data\accounts.json`; the TLS certificate is made on first start under
 `D:\WT-Data\tls\` and is only ever shown to the game, never installed system-wide.
 `--verbose` prints every request.
 
-The server answers the health check, registration, yuplay2 sign-in (session token plus JWT)
-and every char action with an empty BLK. Profiles, saves, the store and battles come in
-later steps.
+The server answers the health check, registration and yuplay2 sign-in (session token plus
+JWT). With `--game`, it reads Gaijin's new-player template and reserve vehicles from the game
+packs. It persists each account's profile under `saves/<userId>/profile.blk` and handles
+initial metadata, profile loading, client settings updates, EULA acceptance and the first
+vehicle choice. Char actions that have not been ported yet still answer with an empty BLK;
+the store and battle rules come in later steps.
 
 ## Build and test
 

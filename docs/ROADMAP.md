@@ -32,8 +32,10 @@ Port the protocol-independent parts of `apps/server` first:
 - [x] TLS certificate made on first start and kept in the data folder
 - [x] local accounts (`accounts.json`, scrypt password hashes, atomic writes)
 - [x] yuplay2 sign-in (session token and HS256 JWT) and the registration page
-- [x] char service skeleton: unknown actions answer an empty BLK so the client continues
-- [ ] char actions and the save store (`save.blk`, research, economy, crews, items)
+- [x] read the new-account profile template and reserve vehicles from the player's char pack
+- [x] per-account binary BLK profile saves with atomic writes
+- [x] initial metadata, profile loading, client preference updates, EULA and first-choice actions
+- [ ] char actions for research, economy, crews, items and cloud settings
 - [ ] matching protocol, chat (IRC), battles and the web store pages
 
 Then the rules layer (research, economy, crews, items, squadrons, battles), module by

@@ -10,6 +10,8 @@ description = "Local server for WT-Offline: accounts, sign-in and the char proto
 serde.workspace = true
 serde_json.workspace = true
 wt-blk = { path = "../wt-blk" }
+wt-vromfs = { path = "../wt-vromfs" }
+zstd.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }

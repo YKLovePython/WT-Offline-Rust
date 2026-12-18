@@ -180,6 +180,8 @@ payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或�
 | 路径 | 内容 |
 |---|---|
 | `accounts.json` | `formatVersion`、`nextUserId`、`accounts[]`；每个账号有 `login`、`userId`、`nick`、`passwordHash`、`created` |
+| `saves/<userId>/save.json` | 存档格式版本和创建/更新时间 |
+| `saves/<userId>/profile.blk` | 玩家档案，二进制 BLK；首次创建时基于游戏包的 `config/default_user.blk` |
 | `tls/server.crt`、`tls/server.key` | 首次启动生成的 ECDSA P-256 自签名证书（PEM），只给游戏看 |
 
 `passwordHash` 是 `scrypt$<16 字节 salt 的 hex>$<32 字节 hash 的 hex>`，参数 N=2^14、r=8、p=1。
@@ -191,6 +193,10 @@ payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或�
 才是服务路径（`/char-lw-….warthunder.com/char` -> 主机 `char-lw-….warthunder.com`，路径 `/char`）。
 
 char 服务的应答以 `i`（不压缩）开头，后面是二进制 BLK；未知动作返回空 BLK。
+已实现的档案动作包括 `cln_get_initial_meta`、`cln_upd_entitlements_full`、
+`cln_legacy_get_userdata`、`cln_update`、`cln_accept_eula` 和 `cln_set_starting_info`。
+新档案从游戏自己的 `config/default_user.blk` 开始，再加入免费预备载具、开放的一级科技树、
+新账号余额和首次教学进度；静态数据不会被打包进仓库。
 
 ## 安全边界
 

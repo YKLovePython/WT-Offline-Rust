@@ -6,13 +6,18 @@
 //! registration; the char actions themselves answer an empty BLK until they are ported.
 
 pub mod accounts;
+pub mod actions;
 pub mod char;
 pub mod error;
+pub mod game;
 pub mod http;
 pub mod login;
 pub mod password;
+pub mod profile;
+pub mod profiles;
 pub mod registration;
 pub mod router;
+pub mod saves;
 pub mod server;
 pub mod target;
 pub mod tls;
@@ -24,13 +29,18 @@ pub use accounts::{
     normalized_nickname, Account, AccountStore, RegistrationResult, RenameResult, SignInResult,
     ACCOUNT_FILE,
 };
+pub use actions::{decode_payload, ActionContext, CharActions, CharAnswer};
 pub use char::CharService;
 pub use error::{Result, ServerError};
+pub use game::{GameFiles, GamePack, CHAR_PACK};
 pub use http::{Request, Response};
 pub use login::{user_id_from_jwt, user_id_from_token, LoginService};
 pub use password::{hash_password, verify_password};
+pub use profile::{client_profile, new_profile, StartingContent};
+pub use profiles::PlayerProfiles;
 pub use registration::{RegistrationService, REGISTRATION_PAGE, REGISTRATION_PATH};
 pub use router::{Router, Service};
+pub use saves::SaveStore;
 pub use server::{data_paths, start_server, RunningServer, ServerOptions, LOOPBACK};
 pub use tls::{credential_paths, load_or_create_credentials};
 pub use transport::Connections;

@@ -169,7 +169,7 @@ enum Command {
     /// TLS certificate are kept in the data folder; the first account is made on the page
     /// `http://127.0.0.1:<port>/register` or with `wtools account-add`.
     Serve {
-        /// The player's game folder (profiles are read from it in a later step).
+        /// The player's game folder (read-only; supplies new-player profile data).
         #[arg(long)]
         game: Option<PathBuf>,
         /// Accounts and TLS certificate folder.

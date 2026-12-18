@@ -859,6 +859,8 @@ dependencies = [
  "sha2",
  "tempfile",
  "wt-blk",
+ "wt-vromfs",
+ "zstd",
 ]
 
 [[package]]

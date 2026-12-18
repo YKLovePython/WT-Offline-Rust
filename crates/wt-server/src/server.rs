@@ -1,8 +1,9 @@
 //! Assemble and run the local server.
 //!
 //! The data folder holds `accounts.json` and the TLS certificate; the game folder is not read
-//! yet (char profiles and save data come with the next step). Everything listens on one
-//! loopback port, the same port the offline game copy was built with.
+//! for the new-account template and reserve vehicles. Player profiles are persisted under
+//! the data folder. Everything listens on one loopback port, the same port the offline game
+//! copy was built with.
 
 use std::fs;
 use std::io;
@@ -14,9 +15,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::accounts::AccountStore;
+use crate::actions::CharActions;
 use crate::char::CharService;
 use crate::error::Result;
+use crate::game::GameFiles;
 use crate::login::LoginService;
+use crate::profiles::PlayerProfiles;
 use crate::registration::RegistrationService;
 use crate::router::Router;
 use crate::tls::load_or_create_credentials;
@@ -29,7 +33,7 @@ pub const LOOPBACK: &str = "127.0.0.1";
 pub struct ServerOptions {
     /// Accounts and the TLS certificate.
     pub data_folder: PathBuf,
-    /// The player's game folder; read by later steps, kept for the same command line.
+    /// The player's game folder; its char pack supplies the new-account profile and reserves.
     pub game_folder: Option<PathBuf>,
     /// Must match the port the offline game copy was built with.
     pub port: u16,
@@ -72,12 +76,15 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
     fs::create_dir_all(&options.data_folder)?;
     let accounts = Arc::new(AccountStore::load(&options.data_folder)?);
     let tls = load_or_create_credentials(&options.data_folder)?;
+    let game = Arc::new(GameFiles::new(options.game_folder.clone()));
+    let profiles = Arc::new(PlayerProfiles::open(&options.data_folder, game));
+    let actions = Arc::new(CharActions::new(accounts.clone(), profiles));
 
     let router = Arc::new(Router::new(vec![
         Arc::new(WebUiService),
         Arc::new(RegistrationService::new(accounts.clone())),
         Arc::new(LoginService::new(accounts)?),
-        Arc::new(CharService::new()),
+        Arc::new(CharService::new(actions)),
     ]));
 
     let listener = TcpListener::bind((LOOPBACK, options.port))?;
