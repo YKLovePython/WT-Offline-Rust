@@ -196,9 +196,18 @@ payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或�
 
 char 服务的应答以 `i`（不压缩）开头，后面是二进制 BLK；未知动作返回空 BLK。
 已实现的档案动作包括 `cln_get_initial_meta`、`cln_upd_entitlements_full`、
-`cln_legacy_get_userdata`、`cln_update`、`cln_accept_eula` 和 `cln_set_starting_info`。
+`cln_legacy_get_userdata`、`cln_update`、`cln_accept_eula`、`cln_set_starting_info`，以及
+研发/购买/乘员动作：`cln_set_researchable`、`cln_reset_researchable`、`cln_convert_exp`、
+`cln_move_exp_to_unit`、`cln_move_exp_to_module`、`cln_buy_aircraft`、`cln_buy_slot`、
+`cln_bulk_train_aircraft`、`cln_train_aircraft`、`cln_upgrade_crew`、
+`cln_purchase_skill_points`、`cln_specialize_crew`。
 新档案从游戏自己的 `config/default_user.blk` 开始，再加入免费预备载具、开放的一级科技树、
-新账号余额和首次教学进度；静态数据不会被打包进仓库。
+新账号余额和首次教学进度；静态数据不会被打包进仓库。每次读取或修改档案时都会刷新派生状态：
+`researchUnits`（每个国家/兵种的研发目标 `currUnit<Type>`、刚完成 `prevUnit<Type>`、沉淀的
+`exp<Type>`）、`unitResearch/<vehicle>`（`unitStatus`、`exp`）、`eras/<Type>_<country>`、
+`modifications/<vehicle>_<mod>`（`wpSpent`、`enabled`、`count`）、`weapons/<vehicle>_<weapon>`、
+`modsResearch/<vehicle>_<mod>`（`modStatus`、`exp`），以及 `hangar/<vehicle>` 的
+`investMode`、`tierNumber`、`excessExp`。
 
 云设置的四个动作（`cln_get_meta_blk`、`cln_get_general_blk`、`cln_set_general_blk`、
 `cln_bulk_set_gblk`）直接使用裸二进制 BLK（没有 `i` 标记）。上传体可以是带标记的 BLK（`i`、

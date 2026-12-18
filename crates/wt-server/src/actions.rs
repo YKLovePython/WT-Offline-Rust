@@ -17,12 +17,17 @@ use crate::cloud_settings::{
     normalize_container_blk, parse_pbbd_bulk_uploads, unpack_cloud_blk, CloudSettingsStore,
     GblkUpload,
 };
+use crate::crew::{self, SkillRaise};
+use crate::game_data::GameDataCache;
 use crate::http::{Request, Response};
+use crate::modifications;
 use crate::profile::{
     add_unlock, assign_crew_slots, bool_field, can_assign_crew_slots, client_profile, int_field,
     set_bool, set_int, set_int64, set_string, string_field, CrewSlotAssignment,
 };
+use crate::profile_rules::Price;
 use crate::profiles::PlayerProfiles;
+use crate::research::{self, Refusal, RuleOutcome};
 
 /// The body of a char request, when it carried a binary BLK.
 pub fn decode_payload(body: &[u8]) -> Option<BlkBlock> {
@@ -101,6 +106,7 @@ pub struct CharActions {
     accounts: Arc<AccountStore>,
     profiles: Arc<PlayerProfiles>,
     cloud: Arc<CloudSettingsStore>,
+    data: Arc<GameDataCache>,
 }
 
 impl CharActions {
@@ -108,11 +114,13 @@ impl CharActions {
         accounts: Arc<AccountStore>,
         profiles: Arc<PlayerProfiles>,
         cloud: Arc<CloudSettingsStore>,
+        data: Arc<GameDataCache>,
     ) -> Self {
         Self {
             accounts,
             profiles,
             cloud,
+            data,
         }
     }
 
@@ -127,6 +135,18 @@ impl CharActions {
             "cln_get_general_blk" => self.get_general_blk(context),
             "cln_set_general_blk" => self.set_general_blk(context),
             "cln_bulk_set_gblk" => self.bulk_set_gblk(context),
+            "cln_set_researchable" => self.set_researchable(context),
+            "cln_reset_researchable" => self.reset_researchable(context),
+            "cln_convert_exp" => self.convert_exp(context),
+            "cln_move_exp_to_unit" => self.move_exp_to_unit(context),
+            "cln_move_exp_to_module" => self.move_exp_to_module(context),
+            "cln_buy_aircraft" => self.buy_aircraft(context),
+            "cln_buy_slot" => self.buy_slot(context),
+            "cln_bulk_train_aircraft" => self.bulk_train_aircraft(context),
+            "cln_train_aircraft" => self.train_aircraft(context),
+            "cln_upgrade_crew" => self.upgrade_crew(context),
+            "cln_purchase_skill_points" => self.purchase_skill_points(context),
+            "cln_specialize_crew" => self.specialize_crew(context),
             _ => CharAnswer::Data(empty_block("")),
         }
     }
@@ -359,6 +379,279 @@ impl CharActions {
             }
             Ok(CharAnswer::Done)
         })
+    }
+
+    /// Run one rule on the player's profile and answer the whole updated profile, or the
+    /// refusal code as `!ERROR:<code>`. A malformed request is refused before the profile is
+    /// touched.
+    fn run_rule_with_data<P>(
+        &self,
+        context: &ActionContext<'_>,
+        parse: impl FnOnce(&BlkBlock, &crate::game_data::GameData) -> Option<P>,
+        rule: impl FnOnce(&mut BlkBlock, &P, &crate::game_data::GameData) -> RuleOutcome,
+    ) -> CharAnswer {
+        self.with_account(context, |account| {
+            let data = self.data.get()?;
+            let Some(payload) = context.payload else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let Some(params) = parse(payload, &data) else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let mut outcome: RuleOutcome = Err(Refusal::BadParams);
+            let profile = self.profiles.update_when(&account.user_id, |profile| {
+                outcome = rule(profile, &params, &data);
+                outcome.is_ok()
+            })?;
+            Ok(match profile {
+                Some(profile) => CharAnswer::Data(client_profile(&profile, &account.nick)),
+                None => CharAnswer::Error(outcome.err().unwrap_or(Refusal::BadParams).code()),
+            })
+        })
+    }
+
+    fn set_researchable(&self, context: &ActionContext<'_>) -> CharAnswer {
+        enum Request {
+            Vehicle { unit: String, type_id: i64 },
+            Module { unit: String, modification: String },
+        }
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                let unit = string_field(payload, "unit")?.to_string();
+                if let Some(modification) = string_field(payload, "mod") {
+                    return Some(Request::Module {
+                        unit,
+                        modification: modification.to_string(),
+                    });
+                }
+                let type_id = int_field(payload, "type")?;
+                Some(Request::Vehicle { unit, type_id })
+            },
+            |profile, request, data| match request {
+                Request::Vehicle { unit, type_id } => {
+                    research::choose_research_target(profile, &data.rules(), unit, *type_id)
+                }
+                Request::Module { unit, modification } => modifications::choose_module_research(
+                    profile,
+                    &data.equipment,
+                    unit,
+                    modification,
+                ),
+            },
+        )
+    }
+
+    fn reset_researchable(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "country")?.to_string(),
+                    int_field(payload, "type")?,
+                ))
+            },
+            |profile, (country, type_id), data| {
+                research::dismiss_finished_research(profile, &data.rules(), country, *type_id)
+            },
+        )
+    }
+
+    fn convert_exp(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "unit")?.to_string(),
+                    int_field(payload, "amount")?,
+                ))
+            },
+            |profile, (unit, amount), data| {
+                research::convert_free_research_points(profile, &data.rules(), unit, *amount)
+            },
+        )
+    }
+
+    fn move_exp_to_unit(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| Some(string_field(payload, "unit")?.to_string()),
+            |profile, unit, data| research::move_excess_exp_to_unit(profile, &data.rules(), unit),
+        )
+    }
+
+    fn move_exp_to_module(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "unit")?.to_string(),
+                    string_field(payload, "mod")?.to_string(),
+                ))
+            },
+            |profile, (unit, modification), data| {
+                modifications::move_excess_exp_to_module(
+                    profile,
+                    &data.equipment,
+                    unit,
+                    modification,
+                )
+            },
+        )
+    }
+
+    fn buy_aircraft(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    string_field(payload, "name")?.to_string(),
+                    Price {
+                        silver_lions: int_field(payload, "cost").unwrap_or(0),
+                        golden_eagles: int_field(payload, "costGold").unwrap_or(0),
+                    },
+                ))
+            },
+            |profile, (name, price), data| {
+                research::buy_vehicle(profile, &data.rules(), name, *price)
+            },
+        )
+    }
+
+    fn buy_slot(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| Some(string_field(payload, "country")?.to_string()),
+            |profile, country, data| research::buy_crew_slot(profile, &data.rules(), country),
+        )
+    }
+
+    fn bulk_train_aircraft(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            let data = self.data.get()?;
+            let Some(payload) = context.payload else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let Some(assignments) = read_crew_slots(payload) else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let current = self.profiles.profile_of(&account.user_id)?;
+            if !can_assign_crew_slots(&current, &assignments) {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            }
+            let fee = crew::training_fee(&current, &data.crew_skills, &assignments);
+            if !crate::profile_rules::can_afford(&current, fee) {
+                return Ok(CharAnswer::Error("NOT_ENOUGH_MONEY"));
+            }
+            let profile = self.profiles.update(&account.user_id, |saved| {
+                crate::profile_rules::pay(saved, fee);
+                assign_crew_slots(saved, &assignments);
+            })?;
+            Ok(CharAnswer::Data(client_profile(&profile, &account.nick)))
+        })
+    }
+
+    fn train_aircraft(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            let data = self.data.get()?;
+            let Some(payload) = context.payload else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let (Some(vehicle), Some(crew_id)) =
+                (string_field(payload, "aircraft"), int_field(payload, "idx"))
+            else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let keep_current = bool_field(payload, "keep_curr").unwrap_or(false);
+            if keep_current && vehicle.is_empty() {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            }
+            let assignment = CrewSlotAssignment {
+                crew_id: crew_id as i32,
+                vehicle: vehicle.to_string(),
+            };
+            let current = self.profiles.profile_of(&account.user_id)?;
+            if !can_assign_crew_slots(&current, std::slice::from_ref(&assignment)) {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            }
+            let fee = crew::training_fee(
+                &current,
+                &data.crew_skills,
+                std::slice::from_ref(&assignment),
+            );
+            if !crate::profile_rules::can_afford(&current, fee) {
+                return Ok(CharAnswer::Error("NOT_ENOUGH_MONEY"));
+            }
+            let profile = self.profiles.update(&account.user_id, |saved| {
+                crate::profile_rules::pay(saved, fee);
+                if keep_current {
+                    crate::profile::train_crew_keeping_slot(saved, &assignment);
+                } else {
+                    assign_crew_slots(saved, std::slice::from_ref(&assignment));
+                }
+            })?;
+            Ok(CharAnswer::Data(client_profile(&profile, &account.nick)))
+        })
+    }
+
+    fn upgrade_crew(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                let crew_id = int_field(payload, "id")? as i32;
+                let raises: Vec<SkillRaise> = payload
+                    .blocks
+                    .iter()
+                    .flat_map(|page| {
+                        let page_name = page.name.to_string_lossy().into_owned();
+                        page.params
+                            .iter()
+                            .filter_map(move |param| match &param.value {
+                                BlkValue::Int(levels) if *levels > 0 => Some(SkillRaise {
+                                    page: page_name.clone(),
+                                    skill: param.name.to_string_lossy().into_owned(),
+                                    levels: i64::from(*levels),
+                                }),
+                                _ => None,
+                            })
+                    })
+                    .collect();
+                Some((crew_id, raises))
+            },
+            |profile, (crew_id, raises), data| {
+                crew::upgrade_crew_skills(profile, &data.crew_skills, *crew_id, raises)
+            },
+        )
+    }
+
+    fn purchase_skill_points(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    int_field(payload, "id")? as i32,
+                    string_field(payload, "pack")?.to_string(),
+                ))
+            },
+            |profile, (crew_id, pack), data| {
+                crew::buy_skill_points(profile, &data.crew_skills, *crew_id, pack)
+            },
+        )
+    }
+
+    fn specialize_crew(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.run_rule_with_data(
+            context,
+            |payload, _data| {
+                Some((
+                    int_field(payload, "id")? as i32,
+                    string_field(payload, "aircraft")?.to_string(),
+                ))
+            },
+            |profile, (crew_id, vehicle), data| {
+                crew::specialize_crew(profile, &data.crew_skills, *crew_id, vehicle)
+            },
+        )
     }
 
     fn with_account(

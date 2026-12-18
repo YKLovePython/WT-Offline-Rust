@@ -77,11 +77,16 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
     let accounts = Arc::new(AccountStore::load(&options.data_folder)?);
     let tls = load_or_create_credentials(&options.data_folder)?;
     let game = Arc::new(GameFiles::new(options.game_folder.clone()));
-    let profiles = Arc::new(PlayerProfiles::open(&options.data_folder, game));
+    let data = Arc::new(crate::game_data::GameDataCache::new(game.clone()));
+    let profiles = Arc::new(PlayerProfiles::open(
+        &options.data_folder,
+        game,
+        data.clone(),
+    ));
     let cloud = Arc::new(crate::cloud_settings::CloudSettingsStore::new(
         &options.data_folder,
     ));
-    let actions = Arc::new(CharActions::new(accounts.clone(), profiles, cloud));
+    let actions = Arc::new(CharActions::new(accounts.clone(), profiles, cloud, data));
 
     let router = Arc::new(Router::new(vec![
         Arc::new(WebUiService),

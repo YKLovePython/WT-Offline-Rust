@@ -105,10 +105,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let accounts = Arc::new(crate::accounts::AccountStore::load(folder.path()).unwrap());
         let game = Arc::new(crate::game::GameFiles::new(None));
-        let profiles = Arc::new(crate::profiles::PlayerProfiles::open(folder.path(), game));
+        let data = Arc::new(crate::game_data::GameDataCache::new(game.clone()));
+        let profiles = Arc::new(crate::profiles::PlayerProfiles::open(
+            folder.path(),
+            game,
+            data.clone(),
+        ));
         let cloud = Arc::new(crate::cloud_settings::CloudSettingsStore::new(
             folder.path(),
         ));
-        CharService::new(Arc::new(CharActions::new(accounts, profiles, cloud)))
+        CharService::new(Arc::new(CharActions::new(accounts, profiles, cloud, data)))
     }
 }

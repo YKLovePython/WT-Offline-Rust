@@ -53,6 +53,12 @@ fn profile_action_uses_the_game_template_and_persists_the_save() {
     );
     assert_eq!(wt_server::profile::silver_lions(&profile), 150_000);
     assert!(wt_server::profile::owned_vehicles(&profile).len() > 20);
+    // Research state derived from the game files: an open rank and a research target exist,
+    // and owned vehicles have modification statuses.
+    assert!(wt_blk::find_block(&profile, "eras").is_some());
+    assert!(wt_blk::find_block(&profile, "researchUnits").is_some());
+    assert!(wt_blk::find_block(&profile, "modsResearch").is_some());
+    assert!(wt_blk::find_block(&profile, "modifications").is_some());
 
     let saved = folder
         .path()

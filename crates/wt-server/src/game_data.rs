@@ -1,0 +1,90 @@
+//! All static game facts the rules layer needs, extracted once from the player's game packs
+//! and cached for the lifetime of the server.
+
+use std::sync::{Arc, Mutex};
+
+use crate::crew::CrewSkillCatalogue;
+use crate::datasets::{
+    load_crew_skills, load_crew_slot_prices, load_era_requirements, load_research_efficiency,
+    load_research_points_per_golden_eagle, load_unlock_prices, load_vehicle_catalogue,
+    load_vehicle_equipment, load_vehicle_unlocks, CrewSlotPrice, EraRequirements,
+    ResearchEfficiencyData, UnlockDefinition, UnlockPrice,
+};
+use crate::error::Result;
+use crate::game::GameFiles;
+use crate::modifications::EquipmentCatalogue;
+use crate::research::{ResearchRules, ResearchTuning, TechTree};
+
+pub struct GameData {
+    pub tech_tree: TechTree,
+    pub unlock_prices: Vec<UnlockPrice>,
+    pub vehicle_unlocks: Vec<UnlockDefinition>,
+    pub era_requirements: EraRequirements,
+    pub crew_slot_prices: Vec<Option<CrewSlotPrice>>,
+    pub research_points_per_golden_eagle: i64,
+    pub crew_skills: CrewSkillCatalogue,
+    pub equipment: EquipmentCatalogue,
+    pub research_efficiency: ResearchEfficiencyData,
+    pub research_tuning: ResearchTuning,
+}
+
+impl GameData {
+    pub fn load(game: &GameFiles) -> Result<Self> {
+        let catalogue = load_vehicle_catalogue(game)?;
+        let tech_tree = TechTree::new(&catalogue);
+        let crew_skill_data = load_crew_skills(game)?;
+        let equipment = EquipmentCatalogue::new(load_vehicle_equipment(game)?);
+        Ok(Self {
+            tech_tree,
+            unlock_prices: load_unlock_prices(game)?,
+            vehicle_unlocks: load_vehicle_unlocks(game)?,
+            era_requirements: load_era_requirements(game)?,
+            crew_slot_prices: load_crew_slot_prices(game)?,
+            research_points_per_golden_eagle: load_research_points_per_golden_eagle(game)?,
+            crew_skills: CrewSkillCatalogue::new(&crew_skill_data),
+            equipment,
+            research_efficiency: load_research_efficiency(game)?,
+            research_tuning: ResearchTuning::default(),
+        })
+    }
+
+    pub fn rules(&self) -> ResearchRules<'_> {
+        ResearchRules {
+            tech_tree: &self.tech_tree,
+            era_requirements: &self.era_requirements,
+            vehicle_unlocks: &self.vehicle_unlocks,
+            crew_slot_prices: &self.crew_slot_prices,
+            research_points_per_golden_eagle: self.research_points_per_golden_eagle,
+            tuning: self.research_tuning,
+        }
+    }
+}
+
+/// Reads the game facts on first use and keeps them; a failure is reported every time until
+/// the game folder is fixed, instead of caching the error.
+pub struct GameDataCache {
+    game: Arc<GameFiles>,
+    loaded: Mutex<Option<Arc<GameData>>>,
+}
+
+impl GameDataCache {
+    pub fn new(game: Arc<GameFiles>) -> Self {
+        Self {
+            game,
+            loaded: Mutex::new(None),
+        }
+    }
+
+    pub fn get(&self) -> Result<Arc<GameData>> {
+        let mut loaded = self
+            .loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(data) = loaded.as_ref() {
+            return Ok(data.clone());
+        }
+        let data = Arc::new(GameData::load(&self.game)?);
+        *loaded = Some(data.clone());
+        Ok(data)
+    }
+}

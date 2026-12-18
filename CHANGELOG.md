@@ -32,8 +32,16 @@
   updates, EULA acceptance and first-choice unlock/crew assignments. Cloud settings
   (`cln_get_meta_blk`, `cln_get_general_blk`, `cln_set_general_blk`, `cln_bulk_set_gblk`)
   are stored per player under `saves/<userId>/cloud-settings/`, with zstd/zlib/gzip
-  decompression and PBBD batch uploads. Other char actions still receive an empty BLK until
-  their rules are ported.
+  decompression and PBBD batch uploads. The rules layer extracts the vehicle catalogue, shop
+  tree, unlocks, rank requirements, crew skills, vehicle equipment and research efficiency
+  from the player's char pack. Every profile read brings its derived state up to date (open
+  ranks, earned unlocks, vehicle statuses and research targets, modification records and
+  statuses, initial stock and `autoRefillWeapons` refills). Research, purchase and crew
+  actions (`cln_set_researchable`, `cln_reset_researchable`, `cln_convert_exp`,
+  `cln_move_exp_to_unit`, `cln_move_exp_to_module`, `cln_buy_aircraft`, `cln_buy_slot`,
+  `cln_bulk_train_aircraft`, `cln_train_aircraft`, `cln_upgrade_crew`,
+  `cln_purchase_skill_points`, `cln_specialize_crew`) are implemented. Other char actions
+  still receive an empty BLK until their rules are ported.
 - Synthetic PE tests for locating, captures, fixups and verified writes, plus opt-in
   real-data tests that rewrite the stock `char` and `aces` packs. Server tests cover the
   HTTP parser, account store, sign-in, registration checks and a full TLS request.

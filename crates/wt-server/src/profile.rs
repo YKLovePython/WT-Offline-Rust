@@ -397,6 +397,45 @@ pub fn crew_country(crew: &BlkBlock) -> Option<&str> {
     string_field(crew, "country")
 }
 
+pub fn crew_count_of(profile: &BlkBlock, country: &str) -> usize {
+    find_block(profile, CREWS)
+        .map(|crews| {
+            crews
+                .blocks
+                .iter()
+                .filter(|crew| crew_country(crew) == Some(country))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Add an empty crew for the country, numbered after every existing crew; returns its id.
+pub fn add_crew(profile: &mut BlkBlock, country: &str) -> i32 {
+    let crews = ensure_block(profile, CREWS);
+    let mut next = 0;
+    for crew in &crews.blocks {
+        let Some(name) = crew.name.as_str() else {
+            continue;
+        };
+        let Some(digits) = name.strip_prefix('c') else {
+            continue;
+        };
+        if digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            if let Ok(id) = digits.parse::<i32>() {
+                next = next.max(id + 1);
+            }
+        }
+    }
+    let mut crew = BlkBlock::new(format!("c{next}"));
+    crew.params.push(wt_blk::BlkParam::new(
+        "country",
+        BlkValue::String(country.into()),
+    ));
+    crew.blocks.push(BlkBlock::new(AIRCRAFTS));
+    crews.blocks.push(crew);
+    next
+}
+
 /// Every crew exists and every vehicle is owned.
 pub fn can_assign_crew_slots(profile: &BlkBlock, assignments: &[CrewSlotAssignment]) -> bool {
     assignments.iter().all(|assignment| {
@@ -425,6 +464,43 @@ pub fn assign_crew_slots(profile: &mut BlkBlock, assignments: &[CrewSlotAssignme
 fn empty_crew_slot(crew: &mut BlkBlock) {
     if let Some(vehicles) = find_block_mut(crew, AIRCRAFTS) {
         vehicles.params.retain(|param| param.name != CURRENT);
+    }
+}
+
+/// Train the crew for the vehicle without changing its slot. `current` stays last.
+pub fn train_crew_for(crew: &mut BlkBlock, vehicle: &str) {
+    let vehicles = ensure_block(crew, AIRCRAFTS);
+    let already = vehicles.params.iter().any(|param| {
+        param.name == TRAINED
+            && matches!(&param.value, BlkValue::String(value) if value.as_str() == Some(vehicle))
+    });
+    if already {
+        return;
+    }
+    let current: Vec<wt_blk::BlkParam> = vehicles
+        .params
+        .iter()
+        .filter(|param| param.name == CURRENT)
+        .cloned()
+        .collect();
+    vehicles.params.retain(|param| param.name != CURRENT);
+    vehicles.params.push(wt_blk::BlkParam::new(
+        TRAINED,
+        BlkValue::String(vehicle.into()),
+    ));
+    vehicles.params.extend(current);
+}
+
+/// Train the crew for the vehicle, leaving the vehicle in its slot as it is.
+pub fn train_crew_keeping_slot(profile: &mut BlkBlock, assignment: &CrewSlotAssignment) {
+    if assignment.vehicle.is_empty() {
+        return;
+    }
+    let name = format!("c{}", assignment.crew_id);
+    if let Some(crews) = find_block_mut(profile, CREWS) {
+        if let Some(crew) = crews.blocks.iter_mut().find(|crew| crew.name == name) {
+            train_crew_for(crew, &assignment.vehicle);
+        }
     }
 }
 

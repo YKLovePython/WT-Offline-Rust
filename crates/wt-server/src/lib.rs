@@ -9,14 +9,20 @@ pub mod accounts;
 pub mod actions;
 pub mod char;
 pub mod cloud_settings;
+pub mod crew;
+pub mod datasets;
 pub mod error;
 pub mod game;
+pub mod game_data;
 pub mod http;
 pub mod login;
+pub mod modifications;
 pub mod password;
 pub mod profile;
+pub mod profile_rules;
 pub mod profiles;
 pub mod registration;
+pub mod research;
 pub mod router;
 pub mod saves;
 pub mod server;
@@ -36,14 +42,17 @@ pub use cloud_settings::{
     build_container_blk, compute_content_hash, is_pbbd_stream, parse_pbbd_bulk_uploads,
     unpack_cloud_blk, CloudSettingsStore, GblkUpload,
 };
+pub use crew::CrewSkillCatalogue;
 pub use error::{Result, ServerError};
 pub use game::{GameFiles, GamePack, CHAR_PACK};
+pub use game_data::{GameData, GameDataCache};
 pub use http::{Request, Response};
 pub use login::{user_id_from_jwt, user_id_from_token, LoginService};
 pub use password::{hash_password, verify_password};
 pub use profile::{client_profile, new_profile, StartingContent};
 pub use profiles::PlayerProfiles;
 pub use registration::{RegistrationService, REGISTRATION_PAGE, REGISTRATION_PATH};
+pub use research::{Refusal, ResearchRules, RuleOutcome, TechTree};
 pub use router::{Router, Service};
 pub use saves::SaveStore;
 pub use server::{data_paths, start_server, RunningServer, ServerOptions, LOOPBACK};
