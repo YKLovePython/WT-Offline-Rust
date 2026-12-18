@@ -127,10 +127,15 @@ impl PlayerProfiles {
         let data: Arc<GameData> = self.data.get()?;
         crate::research::refresh_research_state(profile, &data.rules());
         crate::modifications::refresh_module_state(profile, &data.equipment);
+        let battle_data = self.data.battle_data()?;
+        crate::battle::support_planes::grant_support_plane_modifications(
+            profile,
+            &battle_data.support_grants,
+        );
         let now = crate::profile::server_time_now();
         crate::items::remove_expired_items(profile, now);
         crate::repair::repair_vehicles_over_time(profile, &data.repair, &data.tech_tree, now);
-        // Support-plane modifications and user-log trimming arrive with the battle module.
+        crate::profile_rules::trim_user_logs(profile, 80);
         Ok(())
     }
 

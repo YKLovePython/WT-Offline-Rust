@@ -10,7 +10,7 @@ use wt_blk::{
 };
 
 use crate::profile::{
-    bool_field, int_field, set_bool, set_int, set_int64, set_string, string_field,
+    bool_field, crew_country, int_field, set_bool, set_int, set_int64, set_string, string_field,
 };
 
 pub const GOLD_MAX: i64 = i32::MAX as i64;
@@ -268,6 +268,7 @@ const BOOKED_POINTS: &str = "skillPointsManualChanges";
 const POINTS_SCALE: i64 = 100;
 const AIRCRAFTS: &str = "aircrafts";
 const TRAINED: &str = "trained";
+const CURRENT: &str = "current";
 const SPEC: &str = "spec";
 const ACE_PROGRESS: &str = "expertToAceProgress";
 
@@ -297,6 +298,13 @@ pub fn add_skill_points(crew: &mut BlkBlock, points: i64) {
 pub fn add_earned_skill_points(crew: &mut BlkBlock, points: i64) {
     let earned = int_field(crew, EARNED_POINTS).unwrap_or(0);
     set_int64(crew, EARNED_POINTS, earned + points * POINTS_SCALE);
+}
+
+/// Battle skill points use whole-point results from a fractional vehicle multiplier.
+pub fn add_earned_skill_points_f64(crew: &mut BlkBlock, points: f64) {
+    let earned = int_field(crew, EARNED_POINTS).unwrap_or(0);
+    let delta = (points * POINTS_SCALE as f64 + 0.5).floor() as i64;
+    set_int64(crew, EARNED_POINTS, earned + delta);
 }
 
 pub fn is_trained_for(crew: &BlkBlock, vehicle: &str) -> bool {
@@ -1015,4 +1023,371 @@ pub fn delete_vehicle_weapon_preset(profile: &mut BlkBlock, vehicle: &str, prese
 pub fn clear_vehicle_weapon_presets(profile: &mut BlkBlock, vehicle: &str) {
     let root = ensure_block(profile, WEAPON_PRESETS);
     root.blocks.retain(|entry| entry.name != vehicle);
+}
+
+// ---------------------------------------------------------------------------------------
+// Money additions and premium entitlement
+// ---------------------------------------------------------------------------------------
+
+pub fn add_silver_lions(profile: &mut BlkBlock, amount: i64) {
+    if amount > 0 {
+        let earned = int_field(profile, "warpointsPos").unwrap_or(0);
+        set_int64(profile, "warpointsPos", earned.saturating_add(amount));
+    }
+}
+
+pub fn add_golden_eagles(profile: &mut BlkBlock, amount: i64) {
+    if amount > 0 {
+        let gold = int_field(profile, "goldBalance").unwrap_or(0);
+        let next = gold.saturating_add(amount).min(GOLD_MAX);
+        set_int(profile, "goldBalance", next as i32);
+    }
+}
+
+const TICKS_PER_DAY: i64 = 86_400 * 10_000_000;
+
+/// Remaining whole days (rounded up) of Premium Account, or 0 when inactive.
+pub fn remaining_premium_days(profile: &BlkBlock, now_filetime: i64) -> i64 {
+    let Some(entry) =
+        find_block(profile, "entitlementsInfo").and_then(|info| find_block(info, "PremiumAccount"))
+    else {
+        return 0;
+    };
+    if int_field(entry, "count").unwrap_or(0) <= 0 {
+        return 0;
+    }
+    let expires = int_field(entry, "expiredTime").unwrap_or(0);
+    if expires <= now_filetime {
+        return 0;
+    }
+    (expires - now_filetime + TICKS_PER_DAY - 1) / TICKS_PER_DAY
+}
+
+pub fn is_auto_refill_weapons_enabled(profile: &BlkBlock) -> bool {
+    bool_field(profile, "autoRefillWeapons").unwrap_or(true)
+}
+
+pub fn is_auto_repair_enabled(profile: &BlkBlock) -> bool {
+    bool_field(profile, "autoRepairAircrafts").unwrap_or(true)
+}
+
+// ---------------------------------------------------------------------------------------
+// Crews: slotted vehicles and lookup by country/vehicle
+// ---------------------------------------------------------------------------------------
+
+fn is_crew_block_name(name: Option<&str>) -> bool {
+    name.and_then(|name| name.strip_prefix('c'))
+        .is_some_and(|digits| {
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+pub fn all_crews(profile: &BlkBlock) -> Vec<&BlkBlock> {
+    find_block(profile, "crews")
+        .map(|crews| {
+            crews
+                .blocks
+                .iter()
+                .filter(|crew| is_crew_block_name(crew.name.as_str()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn crew_mut(profile: &mut BlkBlock, crew_id: i32) -> Option<&mut BlkBlock> {
+    let name = format!("c{crew_id}");
+    find_block_mut(profile, "crews")
+        .and_then(|crews| crews.blocks.iter_mut().find(|crew| crew.name == name))
+}
+
+pub fn crew_id_of(crew: &BlkBlock) -> Option<i32> {
+    crew.name
+        .as_str()
+        .and_then(|name| name.strip_prefix('c'))
+        .and_then(|digits| digits.parse::<i32>().ok())
+}
+
+fn crew_current_vehicle(crew: &BlkBlock) -> Option<&str> {
+    find_block(crew, AIRCRAFTS)
+        .and_then(|aircrafts| find_param(aircrafts, CURRENT))
+        .and_then(|param| match &param.value {
+            BlkValue::String(value) => value.as_str().filter(|text| !text.is_empty()),
+            _ => None,
+        })
+}
+
+pub fn crew_vehicles_of_country(profile: &BlkBlock, country: &str) -> Vec<String> {
+    all_crews(profile)
+        .into_iter()
+        .filter(|crew| crew_country(crew) == Some(country))
+        .filter_map(|crew| crew_current_vehicle(crew).map(str::to_string))
+        .collect()
+}
+
+pub fn crew_slot_vehicle_of_country(
+    profile: &BlkBlock,
+    country: &str,
+    slot_index: usize,
+) -> Option<String> {
+    all_crews(profile)
+        .into_iter()
+        .filter(|crew| crew_country(crew) == Some(country))
+        .nth(slot_index)
+        .and_then(crew_current_vehicle)
+        .map(str::to_string)
+}
+
+pub fn crew_for_vehicle_in_country<'a>(
+    profile: &'a BlkBlock,
+    country: &str,
+    vehicle: &str,
+) -> Option<&'a BlkBlock> {
+    let crews: Vec<&BlkBlock> = all_crews(profile)
+        .into_iter()
+        .filter(|crew| crew_country(crew) == Some(country))
+        .collect();
+    if let Some(slotted) = crews
+        .iter()
+        .copied()
+        .find(|crew| crew_current_vehicle(crew) == Some(vehicle))
+    {
+        return Some(slotted);
+    }
+    crews.into_iter().find(|crew| {
+        find_block(crew, AIRCRAFTS).is_some_and(|aircrafts| {
+            aircrafts.params.iter().any(|param| {
+                param.name == TRAINED
+                    && matches!(&param.value, BlkValue::String(value) if value.as_str() == Some(vehicle))
+            })
+        })
+    })
+}
+
+pub fn crew_id_for_vehicle_in_country(
+    profile: &BlkBlock,
+    country: &str,
+    vehicle: &str,
+) -> Option<i32> {
+    crew_for_vehicle_in_country(profile, country, vehicle).and_then(crew_id_of)
+}
+
+// ---------------------------------------------------------------------------------------
+// User logs (EULT_* entries)
+// ---------------------------------------------------------------------------------------
+
+pub const EULT_SESSION_RESULT: i64 = 2;
+pub const EULT_BUYENTITLEMENT: i64 = 13;
+pub const EULT_NEW_STREAK: i64 = 18;
+pub const EULT_OPEN_TROPHY: i64 = 30;
+pub const EULT_BUY_TROPHY: i64 = 20;
+pub const EULT_CHARD_AWARD: i64 = 25;
+pub const EULT_REMOVE_ITEM: i64 = 37;
+
+pub struct NewUserLogEntry {
+    pub entry_type: i64,
+    pub time_sec: i64,
+    pub room_id: i64,
+    pub body_params: Vec<BlkParam>,
+    pub body_blocks: Vec<BlkBlock>,
+}
+
+fn hex_log_id(name: &str) -> Option<u64> {
+    if name.len() != 16 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(name, 16).ok()
+}
+
+pub fn append_user_log(profile: &mut BlkBlock, entry: NewUserLogEntry) -> String {
+    let logs = ensure_block(profile, "userlogs");
+    let time_id = entry.time_sec.saturating_mul(1000).max(0) as u64;
+    let mut highest_id = 0u64;
+    for log in &logs.blocks {
+        if let Some(log_id) = log.name.as_str().and_then(hex_log_id) {
+            if log_id > highest_id {
+                highest_id = log_id;
+            }
+        }
+    }
+    let id = if time_id > highest_id {
+        time_id
+    } else {
+        highest_id + 1
+    };
+    let id_hex = format!("{id:016x}");
+    let params = vec![
+        BlkParam::new("type", BlkValue::Int(entry.entry_type as i32)),
+        BlkParam::new("time", BlkValue::Int(entry.time_sec as i32)),
+        BlkParam::new("roomId", BlkValue::Int64(entry.room_id)),
+    ];
+    let body = BlkBlock {
+        name: "body".into(),
+        params: entry.body_params,
+        blocks: entry.body_blocks,
+    };
+    logs.blocks.push(BlkBlock {
+        name: id_hex.as_str().into(),
+        params,
+        blocks: vec![body],
+    });
+    id_hex
+}
+
+fn is_pending_purchase_receipt(log: &BlkBlock) -> bool {
+    if int_field(log, "type") != Some(EULT_BUYENTITLEMENT) {
+        return false;
+    }
+    if bool_field(log, "disabled") == Some(true) {
+        return false;
+    }
+    find_block(log, "body").is_some_and(|body| find_block(body, "purchaseReceipt").is_some())
+}
+
+/// Keep the newest `keep` user logs and any purchase receipts the client has not seen.
+pub fn trim_user_logs(profile: &mut BlkBlock, keep: usize) {
+    let Some(logs) = find_block_mut(profile, "userlogs") else {
+        return;
+    };
+    if logs.blocks.len() <= keep {
+        return;
+    }
+    let cutoff = logs.blocks.len() - keep;
+    let mut index = 0usize;
+    logs.blocks.retain(|log| {
+        let current = index;
+        index += 1;
+        current >= cutoff || is_pending_purchase_receipt(log)
+    });
+}
+
+pub fn disable_user_logs(profile: &mut BlkBlock, ids: &[String]) {
+    let Some(logs) = find_block_mut(profile, "userlogs") else {
+        return;
+    };
+    for entry in &mut logs.blocks {
+        if entry
+            .name
+            .as_str()
+            .is_some_and(|name| ids.iter().any(|id| id == name))
+        {
+            set_bool(entry, "disabled", true);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Vehicle research bonus battles used today (`wtoResearchBonus`)
+// ---------------------------------------------------------------------------------------
+
+const RESEARCH_BONUS: &str = "wtoResearchBonus";
+
+pub fn research_bonus_battles_used(
+    profile: &BlkBlock,
+    country: &str,
+    vehicle_type: &str,
+    now_unix_sec: i64,
+) -> i64 {
+    let day = now_unix_sec.div_euclid(86_400);
+    let Some(block) = find_block(profile, RESEARCH_BONUS) else {
+        return 0;
+    };
+    if int_field(block, "day") != Some(day) {
+        return 0;
+    }
+    find_block(block, country)
+        .and_then(|country_block| int_field(country_block, vehicle_type))
+        .unwrap_or(0)
+}
+
+pub fn use_research_bonus_battle(
+    profile: &mut BlkBlock,
+    country: &str,
+    vehicle_type: &str,
+    now_unix_sec: i64,
+) {
+    let used = research_bonus_battles_used(profile, country, vehicle_type, now_unix_sec);
+    let day = now_unix_sec.div_euclid(86_400);
+    let block = ensure_block(profile, RESEARCH_BONUS);
+    if int_field(block, "day") != Some(day) {
+        block.blocks.clear();
+        set_int(block, "day", day as i32);
+    }
+    let country_block = ensure_block(block, country);
+    set_int(country_block, vehicle_type, (used + 1) as i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{add_crew, put_vehicle_in_crew};
+
+    fn log_entry(entry_type: i64, time_sec: i64) -> NewUserLogEntry {
+        NewUserLogEntry {
+            entry_type,
+            time_sec,
+            room_id: 0,
+            body_params: Vec::new(),
+            body_blocks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn user_log_ids_increase_and_trim_keeps_an_unread_purchase_receipt() {
+        let mut profile = BlkBlock::new("");
+        let mut receipt = log_entry(EULT_BUYENTITLEMENT, 100);
+        receipt.body_blocks.push(BlkBlock::new("purchaseReceipt"));
+        append_user_log(&mut profile, receipt);
+        let first = append_user_log(&mut profile, log_entry(EULT_SESSION_RESULT, 101));
+        let second = append_user_log(&mut profile, log_entry(EULT_SESSION_RESULT, 102));
+        assert!(second > first);
+        append_user_log(&mut profile, log_entry(EULT_SESSION_RESULT, 103));
+        let logs = find_block(&profile, "userlogs").unwrap();
+        assert_eq!(logs.blocks.len(), 4);
+        trim_user_logs(&mut profile, 2);
+        let logs = find_block(&profile, "userlogs").unwrap();
+        // The newest two logs plus the older unread purchase receipt are kept.
+        assert_eq!(logs.blocks.len(), 3);
+        assert!(logs
+            .blocks
+            .iter()
+            .any(|log| int_field(log, "type") == Some(EULT_BUYENTITLEMENT)));
+    }
+
+    #[test]
+    fn crew_helpers_read_slots_and_find_a_crew_by_vehicle() {
+        let mut profile = BlkBlock::new("");
+        let first = add_crew(&mut profile, "country_usa");
+        let second = add_crew(&mut profile, "country_usa");
+        let third = add_crew(&mut profile, "country_germany");
+        assert_eq!(first, 0);
+        assert_eq!(second, 1);
+        assert_eq!(third, 2);
+        for (id, vehicle) in [(first, "v1"), (second, ""), (third, "v2")] {
+            let crew = crew_mut(&mut profile, id).unwrap();
+            if vehicle.is_empty() {
+                continue;
+            }
+            put_vehicle_in_crew(crew, vehicle);
+        }
+        assert_eq!(
+            crew_vehicles_of_country(&profile, "country_usa"),
+            vec!["v1".to_string()]
+        );
+        assert_eq!(
+            crew_slot_vehicle_of_country(&profile, "country_usa", 0),
+            Some("v1".to_string())
+        );
+        assert_eq!(
+            crew_slot_vehicle_of_country(&profile, "country_usa", 1),
+            None
+        );
+        assert_eq!(
+            crew_id_for_vehicle_in_country(&profile, "country_usa", "v1"),
+            Some(first)
+        );
+        assert_eq!(
+            crew_id_for_vehicle_in_country(&profile, "country_usa", "v2"),
+            None
+        );
+    }
 }

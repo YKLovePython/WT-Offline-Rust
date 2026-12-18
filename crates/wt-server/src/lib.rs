@@ -7,6 +7,7 @@
 
 pub mod accounts;
 pub mod actions;
+pub mod battle;
 pub mod char;
 pub mod chat;
 pub mod cloud_settings;

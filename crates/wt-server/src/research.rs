@@ -149,6 +149,12 @@ pub struct TreeVehicle {
     pub required_unlock: Option<String>,
     pub parts: Vec<String>,
     pub only_shown_when_owned: bool,
+    pub economic_rank: i32,
+    pub economic_rank_arcade: i32,
+    pub economic_rank_historical: i32,
+    pub economic_rank_simulation: i32,
+    pub economic_rank_tank_historical: Option<i32>,
+    pub economic_rank_tank_simulation: Option<i32>,
     pub vehicle_type: &'static str,
     pub kind: VehicleKind,
 }
@@ -204,6 +210,12 @@ impl TechTree {
                     required_unlock: vehicle.required_unlock.clone(),
                     parts: vehicle.parts.clone(),
                     only_shown_when_owned: vehicle.only_shown_when_owned,
+                    economic_rank: vehicle.economic_rank,
+                    economic_rank_arcade: vehicle.economic_rank_arcade,
+                    economic_rank_historical: vehicle.economic_rank_historical,
+                    economic_rank_simulation: vehicle.economic_rank_simulation,
+                    economic_rank_tank_historical: vehicle.economic_rank_tank_historical,
+                    economic_rank_tank_simulation: vehicle.economic_rank_tank_simulation,
                     vehicle_type,
                     kind,
                 },
@@ -820,6 +832,157 @@ fn branches_with_unresearched_tree_vehicles(
     branches
 }
 
+// ---------------------------------------------------------------------------------------
+// Research efficiency (rank.blk + research-efficiency dataset)
+// ---------------------------------------------------------------------------------------
+
+const DIFF_CODE: [usize; 3] = [0, 1, 2];
+const TOP_VEHICLE_MRANK_STEPS: i32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResearchEfficiencyTerms {
+    pub child_bonus_percent: f64,
+    pub rank_diff_penalty_percent: f64,
+}
+
+pub struct ResearchEfficiency<'a> {
+    data: &'a crate::datasets::ResearchEfficiencyData,
+    tree: &'a TechTree,
+    top_vehicles: HashSet<String>,
+}
+
+impl<'a> ResearchEfficiency<'a> {
+    pub fn new(data: &'a crate::datasets::ResearchEfficiencyData, tree: &'a TechTree) -> Self {
+        let top_vehicles = top_vehicles_of(&data.line_ends, tree);
+        Self {
+            data,
+            tree,
+            top_vehicles,
+        }
+    }
+
+    pub fn daily_bonus_battles(&self) -> i64 {
+        self.data.nation_bonus_daily_battles
+    }
+
+    /// Predecessor bonus or rank penalty of RP earned in `played` and invested into `researched`.
+    pub fn terms_for(
+        &self,
+        played: &TreeVehicle,
+        researched: &TreeVehicle,
+        difficulty: crate::datasets::EconomyDifficulty,
+    ) -> ResearchEfficiencyTerms {
+        if researched.requires.as_deref() == Some(played.name.as_str()) {
+            let index = DIFF_CODE[difficulty as usize];
+            return ResearchEfficiencyTerms {
+                child_bonus_percent: self
+                    .data
+                    .child_bonus_percent
+                    .get(index)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .max(0.0),
+                rank_diff_penalty_percent: 0.0,
+            };
+        }
+        let diff = researched.rank - played.rank;
+        if diff < 0 && played.kind.is_premium_like() {
+            return ResearchEfficiencyTerms {
+                child_bonus_percent: 0.0,
+                rank_diff_penalty_percent: 0.0,
+            };
+        }
+        let series = if diff >= 0 {
+            &self.data.higher_rank_penalty_percent
+        } else {
+            &self.data.lower_rank_penalty_percent
+        };
+        let index = (diff.unsigned_abs() as usize).min(series.len().saturating_sub(1));
+        let percent = series.get(index).copied().unwrap_or(0.0);
+        ResearchEfficiencyTerms {
+            child_bonus_percent: 0.0,
+            rank_diff_penalty_percent: percent.max(0.0),
+        }
+    }
+
+    /// The Vehicle Research Bonus percent for researching `researched`, given owned vehicles.
+    pub fn nation_bonus_percent(&self, researched: &TreeVehicle, owned: &HashSet<String>) -> f64 {
+        let has_top = self.top_vehicles.iter().any(|name| {
+            owned.contains(name)
+                && self
+                    .tree
+                    .vehicle(name)
+                    .is_some_and(|vehicle| vehicle.vehicle_type == researched.vehicle_type)
+        });
+        if !has_top {
+            return 0.0;
+        }
+        self.data
+            .nation_bonus_percent
+            .get(researched.vehicle_type)
+            .and_then(|ranks| ranks.get(&researched.rank))
+            .copied()
+            .unwrap_or(0.0)
+    }
+}
+
+fn top_vehicles_of(line_ends: &[String], tree: &TechTree) -> HashSet<String> {
+    let highest_rank: HashMap<String, i32> = tree
+        .branches()
+        .into_iter()
+        .map(|branch| {
+            (
+                format!("{}/{}", branch.country, branch.vehicle_type),
+                branch.highest_rank,
+            )
+        })
+        .collect();
+    let mut highest_mrank: HashMap<String, i32> = HashMap::new();
+    for vehicle in tree.all() {
+        if !vehicle.in_tech_tree || matches!(vehicle.kind, VehicleKind::Hidden | VehicleKind::Part)
+        {
+            continue;
+        }
+        let key = format!("{}/{}", vehicle.country, vehicle.vehicle_type);
+        let entry = highest_mrank.entry(key).or_insert(0);
+        *entry = (*entry).max(max_mrank(vehicle));
+    }
+    let mut top = HashSet::new();
+    for name in line_ends {
+        let Some(vehicle) = tree.vehicle(name) else {
+            continue;
+        };
+        if vehicle.kind != VehicleKind::Research {
+            continue;
+        }
+        let key = format!("{}/{}", vehicle.country, vehicle.vehicle_type);
+        if vehicle.rank != highest_rank.get(&key).copied().unwrap_or(0) {
+            continue;
+        }
+        if max_mrank(vehicle)
+            < highest_mrank.get(&key).copied().unwrap_or(0) - TOP_VEHICLE_MRANK_STEPS
+        {
+            continue;
+        }
+        top.insert(name.clone());
+    }
+    top
+}
+
+/// The highest economic rank of a vehicle over all game modes.
+fn max_mrank(vehicle: &TreeVehicle) -> i32 {
+    [
+        vehicle.economic_rank_arcade,
+        vehicle.economic_rank_historical,
+        vehicle.economic_rank_simulation,
+        vehicle.economic_rank_tank_historical.unwrap_or(0),
+        vehicle.economic_rank_tank_simulation.unwrap_or(0),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0)
+}
+
 /// The vehicle to research among the branch's researchable candidates.
 pub fn pick_research_target<'a>(
     candidates: &[&'a TreeVehicle],
@@ -1197,6 +1360,12 @@ mod tests {
             only_shown_when_owned: false,
             open_cost_gold: 0,
             min_open_cost_gold: 0,
+            economic_rank: 0,
+            economic_rank_arcade: 0,
+            economic_rank_historical: 0,
+            economic_rank_simulation: 0,
+            economic_rank_tank_historical: None,
+            economic_rank_tank_simulation: None,
         }
     }
 

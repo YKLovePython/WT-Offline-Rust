@@ -1,6 +1,7 @@
 //! All static game facts the rules layer needs, extracted once from the player's game packs
 //! and cached for the lifetime of the server.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::crew::CrewSkillCatalogue;
@@ -8,7 +9,8 @@ use crate::datasets::{
     load_crew_skills, load_crew_slot_prices, load_era_requirements, load_multiplayer_missions,
     load_research_efficiency, load_research_points_per_golden_eagle, load_shop_countries,
     load_unlock_prices, load_vehicle_catalogue, load_vehicle_equipment, load_vehicle_repair,
-    load_vehicle_unlocks, CrewSlotPrice, EraRequirements, ResearchEfficiencyData, UnlockDefinition,
+    load_vehicle_unlocks, CatalogueVehicle, CrewSlotPrice, EraRequirements, ResearchEfficiencyData,
+    UnlockDefinition,
 };
 use crate::decor::{load_decor_catalogue, DecorShop};
 use crate::error::Result;
@@ -21,6 +23,7 @@ use crate::research::{ResearchRules, ResearchTuning, TechTree};
 use crate::unlocks::UnlockShop;
 
 pub struct GameData {
+    pub vehicles: Vec<CatalogueVehicle>,
     pub tech_tree: TechTree,
     pub unlocks: UnlockShop,
     pub vehicle_unlocks: Vec<UnlockDefinition>,
@@ -47,6 +50,7 @@ impl GameData {
         let decor = DecorShop::new(load_decor_catalogue(game)?);
         let unlocks = UnlockShop::new(load_unlock_prices(game)?);
         Ok(Self {
+            vehicles: catalogue,
             tech_tree,
             unlocks,
             vehicle_unlocks: load_vehicle_unlocks(game)?,
@@ -81,6 +85,8 @@ pub struct GameDataCache {
     game: Arc<GameFiles>,
     loaded: Mutex<Option<Arc<GameData>>>,
     game_modes: Mutex<Option<Arc<GameModes>>>,
+    battle_data: Mutex<Option<Arc<crate::battle::BattleData>>>,
+    battle_loadouts: Mutex<HashMap<String, Option<crate::battle::ranks::BotAircraftLoadout>>>,
 }
 
 impl GameDataCache {
@@ -89,7 +95,68 @@ impl GameDataCache {
             game,
             loaded: Mutex::new(None),
             game_modes: Mutex::new(None),
+            battle_data: Mutex::new(None),
+            battle_loadouts: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Bot aircraft loadouts for the given vehicle names, parsed from only those flight-model
+    /// files and cached per vehicle (the full set of 1600+ models is too slow to read eagerly).
+    pub fn aircraft_loadouts_for(
+        &self,
+        names: &[String],
+    ) -> Result<HashMap<String, crate::battle::ranks::BotAircraftLoadout>> {
+        let mut cache = self
+            .battle_loadouts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut missing: Vec<String> = Vec::new();
+        for name in names {
+            let key = name.to_lowercase();
+            if !cache.contains_key(&key) && !missing.contains(&key) {
+                missing.push(key);
+            }
+        }
+        if !missing.is_empty() {
+            let data = self.get()?;
+            let wanted: HashSet<String> = missing.iter().cloned().collect();
+            let models = crate::datasets::load_flight_model_presets_for(&self.game, Some(&wanted))?;
+            let loadouts = crate::battle::ranks::select_bot_aircraft_loadouts(
+                &data.vehicles,
+                &models,
+                &data.equipment,
+            );
+            let by_lower: HashMap<String, crate::battle::ranks::BotAircraftLoadout> = loadouts
+                .into_iter()
+                .map(|(name, loadout)| (name.to_lowercase(), loadout))
+                .collect();
+            for key in missing {
+                cache.insert(key.clone(), by_lower.get(&key).cloned());
+            }
+        }
+        let mut result = HashMap::new();
+        for name in names {
+            if let Some(Some(loadout)) = cache.get(&name.to_lowercase()) {
+                result.insert(name.clone(), loadout.clone());
+            }
+        }
+        Ok(result)
+    }
+
+    /// Battle datasets and rules (economy, spawn rules, streaks, support planes, bot loadouts),
+    /// read from the packs once on first battle/profile-refresh use.
+    pub fn battle_data(&self) -> Result<Arc<crate::battle::BattleData>> {
+        let mut cached = self
+            .battle_data
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(data) = cached.as_ref() {
+            return Ok(data.clone());
+        }
+        let game_data = self.get()?;
+        let data = Arc::new(crate::battle::load_battle_data(&self.game, &game_data)?);
+        *cached = Some(data.clone());
+        Ok(data)
     }
 
     pub fn get(&self) -> Result<Arc<GameData>> {

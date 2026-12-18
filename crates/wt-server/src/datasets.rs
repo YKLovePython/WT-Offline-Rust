@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use wt_blk::{BlkBlock, BlkValue};
 
 use crate::error::Result;
-use crate::game::{GameFiles, CHAR_PACK, SHOP, VEHICLE_ECONOMY};
+use crate::game::{GameFiles, ACES_PACK, CHAR_PACK, SHOP, VEHICLE_ECONOMY};
 use crate::profile::{bool_field, int_field, real_field, string_field};
 
 pub const ITEMS_PATH: &str = "config/items.blk";
@@ -66,6 +66,13 @@ pub struct CatalogueVehicle {
     pub only_shown_when_owned: bool,
     pub open_cost_gold: i64,
     pub min_open_cost_gold: i64,
+    /// wpcost.blk economicRank and per-difficulty matchmaking ranks.
+    pub economic_rank: i32,
+    pub economic_rank_arcade: i32,
+    pub economic_rank_historical: i32,
+    pub economic_rank_simulation: i32,
+    pub economic_rank_tank_historical: Option<i32>,
+    pub economic_rank_tank_simulation: Option<i32>,
 }
 
 /// Every shop entry by name (first one wins), in the order they appear in the shop tree.
@@ -122,6 +129,7 @@ pub fn load_vehicle_catalogue(game: &GameFiles) -> Result<Vec<CatalogueVehicle>>
                     .collect();
                 non_empty(string_field(entry, "reqUnlock"))
             });
+            let economic_rank = int_field(vehicle, "economicRank").unwrap_or(0) as i32;
             CatalogueVehicle {
                 country: string_field(vehicle, "country").unwrap_or("").to_string(),
                 unit_class: string_field(vehicle, "unitClass").unwrap_or("").to_string(),
@@ -143,6 +151,20 @@ pub fn load_vehicle_catalogue(game: &GameFiles) -> Result<Vec<CatalogueVehicle>>
                     .unwrap_or(false),
                 open_cost_gold: int_field(vehicle, "openCostGold").unwrap_or(0),
                 min_open_cost_gold: int_field(vehicle, "minOpenCostGold").unwrap_or(0),
+                economic_rank,
+                economic_rank_arcade: int_field(vehicle, "economicRankArcade")
+                    .map(|value| value as i32)
+                    .unwrap_or(economic_rank),
+                economic_rank_historical: int_field(vehicle, "economicRankHistorical")
+                    .map(|value| value as i32)
+                    .unwrap_or(economic_rank),
+                economic_rank_simulation: int_field(vehicle, "economicRankSimulation")
+                    .map(|value| value as i32)
+                    .unwrap_or(economic_rank),
+                economic_rank_tank_historical: int_field(vehicle, "economicRankTankHistorical")
+                    .map(|value| value as i32),
+                economic_rank_tank_simulation: int_field(vehicle, "economicRankTankSimulation")
+                    .map(|value| value as i32),
                 name,
             }
         })
@@ -1297,6 +1319,863 @@ fn airfield_tier(file: &str) -> Option<&str> {
     ["low", "mid", "high", "top"]
         .contains(&tier)
         .then_some(tier)
+}
+
+// ---------------------------------------------------------------------------------------
+// Battle economy (config/wpcost.blk, config/warpoints.blk, config/rank.blk)
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EconomyDifficulty {
+    Arcade,
+    Historical,
+    Simulation,
+}
+
+impl EconomyDifficulty {
+    pub const ALL: [Self; 3] = [Self::Arcade, Self::Historical, Self::Simulation];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Arcade => "arcade",
+            Self::Historical => "historical",
+            Self::Simulation => "simulation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PerDifficulty {
+    pub arcade: f64,
+    pub historical: f64,
+    pub simulation: f64,
+}
+
+impl PerDifficulty {
+    pub fn get(self, difficulty: EconomyDifficulty) -> f64 {
+        match difficulty {
+            EconomyDifficulty::Arcade => self.arcade,
+            EconomyDifficulty::Historical => self.historical,
+            EconomyDifficulty::Simulation => self.simulation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleEconomy {
+    pub unit_class: String,
+    pub exp_mul: f64,
+    pub reward_mul: PerDifficulty,
+    pub battle_time_award: PerDifficulty,
+    pub timed_award: PerDifficulty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillBonusMetric {
+    Kills,
+    Damage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillBonusLevel {
+    pub level: i32,
+    pub bonus_percent: f64,
+    pub threshold: f64,
+    pub metric: SkillBonusMetric,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BattleEconomyData {
+    pub vehicles: HashMap<String, VehicleEconomy>,
+    pub kill_silver_lions: f64,
+    pub ai_kill_k: f64,
+    pub win_k: f64,
+    pub defeat_k: f64,
+    pub premium_silver_lions_mul: f64,
+    pub premium_research_mul: f64,
+    pub talisman_research_mul: f64,
+    pub silver_lions_class_factors: HashMap<String, f64>,
+    pub research_class_factors: HashMap<String, f64>,
+    pub research_per_second_win: f64,
+    pub research_per_second_playing: f64,
+    pub crew_exp_mul: PerDifficulty,
+    pub free_research_divisor: f64,
+    pub skill_bonus: HashMap<String, Vec<SkillBonusLevel>>,
+}
+
+fn number_field(block: &BlkBlock, name: &str) -> Option<f64> {
+    match wt_blk::find_param(block, name).map(|param| &param.value)? {
+        BlkValue::Int(value) => Some(f64::from(*value)),
+        BlkValue::Real(value) => Some(f64::from(*value)),
+        _ => None,
+    }
+}
+
+fn required_number(block: &BlkBlock, file: &str, name: &str) -> Result<f64> {
+    number_field(block, name)
+        .ok_or_else(|| crate::error::ServerError::Message(format!("{file}: {name} is missing")))
+}
+
+fn number_map(block: Option<&BlkBlock>) -> HashMap<String, f64> {
+    block
+        .map(|block| {
+            block
+                .params
+                .iter()
+                .filter_map(|param| match &param.value {
+                    BlkValue::Real(value) => {
+                        Some((param.name.to_string_lossy().into_owned(), f64::from(*value)))
+                    }
+                    BlkValue::Int(value) => {
+                        Some((param.name.to_string_lossy().into_owned(), f64::from(*value)))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn per_difficulty(block: &BlkBlock, prefix: &str, fallback: f64) -> PerDifficulty {
+    let value =
+        |suffix: &str| number_field(block, &format!("{prefix}{suffix}")).unwrap_or(fallback);
+    PerDifficulty {
+        arcade: value("Arcade"),
+        historical: value("Historical"),
+        simulation: value("Simulation"),
+    }
+}
+
+fn vehicle_economy(vehicle: &BlkBlock) -> VehicleEconomy {
+    VehicleEconomy {
+        unit_class: string_field(vehicle, "unitClass").unwrap_or("").to_string(),
+        exp_mul: number_field(vehicle, "expMul").unwrap_or(1.0),
+        reward_mul: per_difficulty(vehicle, "rewardMul", 1.0),
+        battle_time_award: per_difficulty(vehicle, "battleTimeAward", 0.0),
+        timed_award: per_difficulty(vehicle, "timedAward", 0.0),
+    }
+}
+
+fn skill_bonus_table(block: Option<&BlkBlock>) -> HashMap<String, Vec<SkillBonusLevel>> {
+    let mut table = HashMap::new();
+    let Some(block) = block else {
+        return table;
+    };
+    for event in &block.blocks {
+        let mut levels = Vec::new();
+        for level in &event.blocks {
+            let Some(index) = level
+                .name
+                .as_str()
+                .and_then(|name| name.strip_prefix("BonusLevel"))
+                .and_then(|digits| digits.parse::<i32>().ok())
+            else {
+                continue;
+            };
+            let Some(bonus_percent) = number_field(level, "bonusPercent") else {
+                continue;
+            };
+            let kills = number_field(level, "kills");
+            let damage = number_field(level, "damage");
+            let (threshold, metric) = match (kills, damage) {
+                (Some(kills), _) => (kills, SkillBonusMetric::Kills),
+                (None, Some(damage)) => (damage, SkillBonusMetric::Damage),
+                (None, None) => continue,
+            };
+            levels.push(SkillBonusLevel {
+                level: index,
+                bonus_percent,
+                threshold,
+                metric,
+            });
+        }
+        levels.sort_by_key(|level| level.level);
+        table.insert(event.name.to_string_lossy().into_owned(), levels);
+    }
+    table
+}
+
+pub fn load_battle_economy(game: &GameFiles) -> Result<BattleEconomyData> {
+    let pack = game.pack(CHAR_PACK)?;
+    let wpcost = pack.read_blk(VEHICLE_ECONOMY)?;
+    let warpoints = pack.read_blk(WARPOINTS_PATH)?;
+    let rank = pack.read_blk(RANK_PATH)?;
+    Ok(BattleEconomyData {
+        vehicles: wpcost
+            .blocks
+            .iter()
+            .map(|vehicle| {
+                (
+                    vehicle.name.to_string_lossy().into_owned(),
+                    vehicle_economy(vehicle),
+                )
+            })
+            .collect(),
+        kill_silver_lions: required_number(&warpoints, "warpoints.blk", "aKill")?,
+        ai_kill_k: required_number(&warpoints, "warpoints.blk", "aiKillK")?,
+        win_k: required_number(&warpoints, "warpoints.blk", "winK")?,
+        defeat_k: required_number(&warpoints, "warpoints.blk", "defeatK")?,
+        premium_silver_lions_mul: required_number(&warpoints, "warpoints.blk", "wpMultiplier")?,
+        premium_research_mul: required_number(&rank, "rank.blk", "xpMultiplier")?,
+        talisman_research_mul: required_number(&rank, "rank.blk", "goldPlaneExpMul")?,
+        silver_lions_class_factors: number_map(wt_blk::find_block(&warpoints, "units")),
+        research_class_factors: number_map(wt_blk::find_block(&rank, "units")),
+        research_per_second_win: required_number(&rank, "rank.blk", "expForVictoryVersusPerSec")?,
+        research_per_second_playing: required_number(
+            &rank,
+            "rank.blk",
+            "expForPlayingVersusPerSec",
+        )?,
+        crew_exp_mul: PerDifficulty {
+            arcade: required_number(&rank, "rank.blk", "crew_exp_mul_arcade")?,
+            historical: required_number(&rank, "rank.blk", "crew_exp_mul_historical")?,
+            simulation: required_number(&rank, "rank.blk", "crew_exp_mul_simulation")?,
+        },
+        free_research_divisor: required_number(&rank, "rank.blk", "denominateFreeExp")?,
+        skill_bonus: skill_bonus_table(wt_blk::find_block(&rank, "ExpSkillBonus")),
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Battle spawn rules (aces gameplay.blk + char wpcost/warpoints)
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportPlaneUnit {
+    pub unit_name: String,
+    pub weapon: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SupportPlanePreset {
+    pub kill_streak_tag: String,
+    pub min_mrank: i32,
+    pub max_mrank: i32,
+    pub spawn_score_to_show: f64,
+    pub spawn_score_to_use: f64,
+    pub units: HashMap<String, SupportPlaneUnit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrikeUcav {
+    pub country: String,
+    pub unit_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RandomSpawnUnit {
+    pub unit_name: String,
+    pub add_modifications: Vec<String>,
+    pub force_weapon: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RandomSpawnGroup {
+    pub name: String,
+    pub min_player_mrank: i32,
+    pub max_diff_between_top_unit_and_session_rank: i32,
+    pub mranks_count: i32,
+    pub units: Vec<RandomSpawnUnit>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpawnScoreParameterSet {
+    pub parameters: HashMap<String, f64>,
+    pub class_costs: HashMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpawnScoreRules {
+    pub common: HashMap<String, f64>,
+    pub tank_historical: SpawnScoreParameterSet,
+    pub overrides: Vec<OverrideSpawnScoreParams>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OverrideSpawnScoreParams {
+    pub parameters: HashMap<String, f64>,
+    pub class_costs: HashMap<String, f64>,
+    pub min_mrank: i32,
+    pub max_mrank: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BattleSpawnRulesData {
+    pub support_planes: HashMap<String, Vec<SupportPlanePreset>>,
+    pub strike_ucavs: Vec<StrikeUcav>,
+    pub spawn_score: SpawnScoreRules,
+    pub random_spawn_units: HashMap<String, HashMap<String, Vec<RandomSpawnGroup>>>,
+}
+
+fn numeric_params(block: Option<&BlkBlock>) -> HashMap<String, f64> {
+    number_map(block)
+}
+
+fn spawn_score_params(block: Option<&BlkBlock>) -> SpawnScoreParameterSet {
+    SpawnScoreParameterSet {
+        parameters: numeric_params(block),
+        class_costs: numeric_params(
+            block.and_then(|b| wt_blk::find_block(b, "respawn_cost_mul_by_exp_class")),
+        ),
+    }
+}
+
+fn extract_spawn_score(root: Option<&BlkBlock>) -> SpawnScoreRules {
+    let tank_historical = root.and_then(|root| wt_blk::find_block(root, "TankHistorical"));
+    let overrides = tank_historical
+        .and_then(|block| wt_blk::find_block(block, "override_params_by_session_rank"))
+        .map(|block| {
+            block
+                .blocks
+                .iter()
+                .map(|entry| {
+                    let params = spawn_score_params(Some(entry));
+                    OverrideSpawnScoreParams {
+                        parameters: params.parameters,
+                        class_costs: params.class_costs,
+                        min_mrank: number_field(entry, "minMRank")
+                            .map(|value| value as i32)
+                            .unwrap_or(-1),
+                        max_mrank: number_field(entry, "maxMRank")
+                            .map(|value| value as i32)
+                            .unwrap_or(-1),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    SpawnScoreRules {
+        common: numeric_params(root),
+        tank_historical: spawn_score_params(tank_historical),
+        overrides,
+    }
+}
+
+fn extract_support_planes(root: Option<&BlkBlock>) -> HashMap<String, Vec<SupportPlanePreset>> {
+    let mut by_event = HashMap::new();
+    let Some(root) = root else {
+        return by_event;
+    };
+    for event_blk in &root.blocks {
+        let mut presets = Vec::new();
+        for preset in &event_blk.blocks {
+            if preset.name != "UnitPreset" {
+                continue;
+            }
+            let range = wt_blk::find_param(preset, "rankRange").map(|param| &param.value);
+            let spawn_score_to_use = number_field(preset, "spawnScoreToUse");
+            let (Some(BlkValue::IPoint2([min, max])), Some(spawn_score_to_use)) =
+                (range, spawn_score_to_use)
+            else {
+                continue;
+            };
+            let mut units = HashMap::new();
+            for country_blk in &preset.blocks {
+                let Some(name) = country_blk.name.as_str() else {
+                    continue;
+                };
+                if !name.starts_with("country_") {
+                    continue;
+                }
+                let unit_name = string_field(country_blk, "unitName").unwrap_or("");
+                let weapon = string_field(country_blk, "weapon").unwrap_or("");
+                if !unit_name.is_empty() && !weapon.is_empty() {
+                    units.insert(
+                        name.to_string(),
+                        SupportPlaneUnit {
+                            unit_name: unit_name.to_string(),
+                            weapon: weapon.to_string(),
+                        },
+                    );
+                }
+            }
+            presets.push(SupportPlanePreset {
+                kill_streak_tag: string_field(preset, "killStreakTagName")
+                    .unwrap_or("")
+                    .to_string(),
+                min_mrank: *min,
+                max_mrank: *max,
+                spawn_score_to_show: number_field(preset, "spawnScoreToShow")
+                    .unwrap_or(spawn_score_to_use),
+                spawn_score_to_use,
+                units,
+            });
+        }
+        if !presets.is_empty() {
+            by_event.insert(event_blk.name.to_string_lossy().into_owned(), presets);
+        }
+    }
+    by_event
+}
+
+fn extract_strike_ucavs(wpcost_blocks: &[BlkBlock]) -> Vec<StrikeUcav> {
+    wpcost_blocks
+        .iter()
+        .filter_map(|unit_blk| {
+            let name = unit_blk.name.as_str()?;
+            let country = string_field(unit_blk, "country").unwrap_or("");
+            let is_ucav = name.starts_with("ucav_") && name.ends_with("_killstreak");
+            (is_ucav && country.starts_with("country_")).then(|| StrikeUcav {
+                country: country.to_string(),
+                unit_name: name.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn extract_random_spawn_units(
+    root: Option<&BlkBlock>,
+) -> HashMap<String, HashMap<String, Vec<RandomSpawnGroup>>> {
+    let mut by_event = HashMap::new();
+    let Some(root) = root else {
+        return by_event;
+    };
+    for event_blk in &root.blocks {
+        let mut by_country = HashMap::new();
+        for country_blk in &event_blk.blocks {
+            let Some(country_name) = country_blk.name.as_str() else {
+                continue;
+            };
+            if !country_name.starts_with("country_") {
+                continue;
+            }
+            let groups: Vec<RandomSpawnGroup> = country_blk
+                .blocks
+                .iter()
+                .filter_map(|group_blk| {
+                    let units: Vec<RandomSpawnUnit> = group_blk
+                        .blocks
+                        .iter()
+                        .map(|unit_blk| RandomSpawnUnit {
+                            unit_name: unit_blk.name.to_string_lossy().into_owned(),
+                            add_modifications: string_list(unit_blk, "addModification"),
+                            force_weapon: string_field(unit_blk, "forceWeapon")
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_string),
+                        })
+                        .collect();
+                    if units.is_empty() {
+                        return None;
+                    }
+                    Some(RandomSpawnGroup {
+                        name: group_blk.name.to_string_lossy().into_owned(),
+                        min_player_mrank: number_field(group_blk, "minPlayerMRank")
+                            .map(|value| value as i32)
+                            .unwrap_or(0),
+                        max_diff_between_top_unit_and_session_rank: number_field(
+                            group_blk,
+                            "maxDiffBetweenTopUnitAndSessionRank",
+                        )
+                        .map(|value| value as i32)
+                        .unwrap_or(0),
+                        mranks_count: number_field(group_blk, "mRanksCount")
+                            .map(|value| value as i32)
+                            .unwrap_or(0),
+                        units,
+                    })
+                })
+                .collect();
+            if !groups.is_empty() {
+                by_country.insert(country_name.to_string(), groups);
+            }
+        }
+        by_event.insert(event_blk.name.to_string_lossy().into_owned(), by_country);
+    }
+    by_event
+}
+
+pub fn load_battle_spawn_rules(game: &GameFiles) -> Result<BattleSpawnRulesData> {
+    let aces = game.pack(ACES_PACK)?;
+    let char_pack = game.pack(CHAR_PACK)?;
+    let gameplay = aces.read_blk("config/gameplay.blk")?;
+    let wpcost = char_pack.read_blk(VEHICLE_ECONOMY)?;
+    let warpoints = char_pack.read_blk(WARPOINTS_PATH)?;
+    Ok(BattleSpawnRulesData {
+        support_planes: extract_support_planes(wt_blk::find_block(
+            &gameplay,
+            "missionSupportPlane",
+        )),
+        strike_ucavs: extract_strike_ucavs(&wpcost.blocks),
+        spawn_score: extract_spawn_score(wt_blk::find_block(&warpoints, "respawn_points")),
+        random_spawn_units: extract_random_spawn_units(wt_blk::find_block(
+            &gameplay,
+            "RandomSpawnUnits",
+        )),
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Battle streaks (config/unlocks.blk unlockable type "streak")
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreakValue {
+    String(String),
+    Number(f64),
+    Bool(bool),
+}
+
+impl StreakValue {
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Self::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// JavaScript `String(value)` as the upstream code uses it for ids and postfixes.
+    pub fn to_js_string(&self) -> String {
+        match self {
+            Self::String(value) => value.clone(),
+            Self::Number(value) => {
+                if value.fract() == 0.0 {
+                    format!("{}", *value as i64)
+                } else {
+                    format!("{value}")
+                }
+            }
+            Self::Bool(value) => value.to_string(),
+        }
+    }
+}
+
+pub type StreakParams = HashMap<String, Vec<StreakValue>>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreakCondition {
+    pub condition_type: String,
+    pub params: StreakParams,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreakMode {
+    pub mode_type: String,
+    pub params: StreakParams,
+    pub conditions: Vec<StreakCondition>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreakStage {
+    pub param: f64,
+    pub wp: [f64; 3],
+    pub exp: [f64; 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreakDefinition {
+    pub id: String,
+    pub hidden: bool,
+    pub after_flight: bool,
+    pub multi_stage: bool,
+    pub wp: [f64; 3],
+    pub exp: [f64; 3],
+    pub stage: Option<StreakStage>,
+    pub wp_a: [f64; 3],
+    pub wp_b: [f64; 3],
+    pub exp_a: [f64; 3],
+    pub exp_b: [f64; 3],
+    pub mode: Option<StreakMode>,
+}
+
+fn streak_values_of(value: &BlkValue) -> Vec<StreakValue> {
+    match value {
+        BlkValue::String(value) => value
+            .as_str()
+            .map(|text| vec![StreakValue::String(text.to_string())])
+            .unwrap_or_default(),
+        BlkValue::Int(value) => vec![StreakValue::Number(f64::from(*value))],
+        BlkValue::Real(value) => vec![StreakValue::Number(f64::from(*value))],
+        BlkValue::Bool(value) => vec![StreakValue::Bool(*value)],
+        BlkValue::Point3(values) => values
+            .iter()
+            .map(|value| StreakValue::Number(f64::from(*value)))
+            .collect(),
+        BlkValue::IPoint3(values) => values
+            .iter()
+            .map(|value| StreakValue::Number(f64::from(*value)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn streak_params_of(block: &BlkBlock) -> StreakParams {
+    let mut params: StreakParams = HashMap::new();
+    for param in &block.params {
+        params
+            .entry(param.name.to_string_lossy().into_owned())
+            .or_default()
+            .extend(streak_values_of(&param.value));
+    }
+    params
+}
+
+pub fn unlock_mode_of(block: &BlkBlock) -> StreakMode {
+    let params = streak_params_of(block);
+    let mode_type = params
+        .get("type")
+        .and_then(|values| values.first())
+        .and_then(StreakValue::as_str)
+        .unwrap_or("")
+        .to_string();
+    let conditions = block
+        .blocks
+        .iter()
+        .filter(|child| child.name == "condition")
+        .map(|condition| {
+            let params = streak_params_of(condition);
+            let condition_type = params
+                .get("type")
+                .and_then(|values| values.first())
+                .and_then(StreakValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            StreakCondition {
+                condition_type,
+                params,
+            }
+        })
+        .collect();
+    StreakMode {
+        mode_type,
+        params,
+        conditions,
+    }
+}
+
+fn per_difficulty_values(values: Option<&Vec<StreakValue>>) -> [f64; 3] {
+    let numbers: Vec<f64> = values
+        .map(|values| values.iter().filter_map(StreakValue::as_number).collect())
+        .unwrap_or_default();
+    if numbers.len() >= 3 {
+        [numbers[0], numbers[1], numbers[2]]
+    } else {
+        let single = numbers.first().copied().unwrap_or(0.0);
+        [single, single, single]
+    }
+}
+
+pub fn load_battle_streaks(game: &GameFiles) -> Result<Vec<StreakDefinition>> {
+    let pack = game.pack(CHAR_PACK)?;
+    let root = pack.read_blk(UNLOCKS_PATH)?;
+    let mut definitions = Vec::new();
+    for block in &root.blocks {
+        if block.name != "unlockable" {
+            continue;
+        }
+        let params = streak_params_of(block);
+        let kind = params
+            .get("type")
+            .and_then(|values| values.first())
+            .and_then(StreakValue::as_str);
+        let Some(id) = params
+            .get("id")
+            .and_then(|values| values.first())
+            .and_then(StreakValue::as_str)
+        else {
+            continue;
+        };
+        if kind != Some("streak") {
+            continue;
+        }
+        let stage = block.blocks.iter().find(|child| child.name == "stage");
+        let stage_params = stage.map(streak_params_of);
+        let stage_param = stage_params
+            .as_ref()
+            .and_then(|params| params.get("param"))
+            .and_then(|values| values.first())
+            .and_then(StreakValue::as_number);
+        let mode = block.blocks.iter().find(|child| child.name == "mode");
+        let flag = |name: &str| {
+            params
+                .get(name)
+                .and_then(|values| values.first())
+                .and_then(StreakValue::as_bool)
+                == Some(true)
+        };
+        definitions.push(StreakDefinition {
+            id: id.to_string(),
+            hidden: flag("hidden"),
+            after_flight: flag("isAfterFlight"),
+            multi_stage: flag("isMultiStage"),
+            wp: per_difficulty_values(params.get("amount_warpoints")),
+            exp: per_difficulty_values(params.get("amount_exp")),
+            stage: stage_params.as_ref().and_then(|stage_params| {
+                stage_param.map(|param| StreakStage {
+                    param,
+                    wp: per_difficulty_values(stage_params.get("amount_warpoints")),
+                    exp: per_difficulty_values(stage_params.get("amount_exp")),
+                })
+            }),
+            wp_a: per_difficulty_values(params.get("wpA")),
+            wp_b: per_difficulty_values(params.get("wpB")),
+            exp_a: per_difficulty_values(params.get("expA")),
+            exp_b: per_difficulty_values(params.get("expB")),
+            mode: mode.map(unlock_mode_of),
+        });
+    }
+    Ok(definitions)
+}
+
+// ---------------------------------------------------------------------------------------
+// Flight-model presets (aces.vromfs.bin gamedata/flightmodels/*.blk)
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightModelPreset {
+    pub name: String,
+    pub auxiliary: bool,
+    pub triggers: Vec<String>,
+    pub requires: Vec<String>,
+}
+
+fn read_mounts(model: &BlkBlock) -> HashMap<i32, HashMap<String, BlkBlock>> {
+    let mut slots = HashMap::new();
+    let Some(weapon_slots) = wt_blk::find_block(model, "WeaponSlots") else {
+        return slots;
+    };
+    for slot in &weapon_slots.blocks {
+        if slot.name != "WeaponSlot" {
+            continue;
+        }
+        let Some(index) = number_field(slot, "index").map(|value| value as i32) else {
+            continue;
+        };
+        let mut choices = HashMap::new();
+        for mount in &slot.blocks {
+            if let Some(name) = string_field(mount, "name") {
+                choices.insert(name.to_string(), mount.clone());
+            }
+        }
+        slots.insert(index, choices);
+    }
+    slots
+}
+
+fn read_preset_weapons(
+    block: &BlkBlock,
+    mounts: &HashMap<i32, HashMap<String, BlkBlock>>,
+    requires: &mut HashSet<String>,
+    triggers: &mut HashSet<String>,
+    visited: &mut HashSet<(i32, String)>,
+) {
+    for weapon in &block.blocks {
+        if weapon.name != "Weapon" && weapon.name != "DependentWeaponPreset" {
+            continue;
+        }
+        if let Some(trigger) = string_field(weapon, "trigger") {
+            triggers.insert(trigger.to_string());
+        }
+        let Some(slot) = number_field(weapon, "slot").map(|value| value as i32) else {
+            continue;
+        };
+        let Some(preset) = string_field(weapon, "preset") else {
+            continue;
+        };
+        let Some(mount) = mounts.get(&slot).and_then(|choices| choices.get(preset)) else {
+            continue;
+        };
+        let key = (slot, preset.to_string());
+        if !visited.insert(key) {
+            continue;
+        }
+        for requirement in string_list(mount, "reqModification") {
+            requires.insert(requirement);
+        }
+        read_preset_weapons(mount, mounts, requires, triggers, visited);
+    }
+}
+
+fn flight_model_preset_name(path: &str) -> Option<&str> {
+    path.strip_prefix("gamedata/flightmodels/")?
+        .strip_suffix(".blk")
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+}
+
+pub fn load_flight_model_presets_for(
+    game: &GameFiles,
+    wanted: Option<&HashSet<String>>,
+) -> Result<HashMap<String, Vec<FlightModelPreset>>> {
+    let pack = game.pack(ACES_PACK)?;
+    let files: Vec<String> = pack.paths();
+    let file_set: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let mut payloads: HashMap<String, BlkBlock> = HashMap::new();
+    let mut result = HashMap::new();
+    for file in &files {
+        let Some(unit) = flight_model_preset_name(file) else {
+            continue;
+        };
+        if let Some(wanted) = wanted {
+            if !wanted.contains(&unit.to_lowercase()) {
+                continue;
+            }
+        }
+        let model = pack.read_blk(file)?;
+        let Some(presets) = wt_blk::find_block(&model, "weapon_presets") else {
+            continue;
+        };
+        if presets.blocks.is_empty() {
+            continue;
+        }
+        let mounts = read_mounts(&model);
+        let mut entries = Vec::new();
+        for preset in &presets.blocks {
+            let Some(name) = string_field(preset, "name") else {
+                continue;
+            };
+            let path = string_field(preset, "blk").map(str::to_lowercase);
+            let payload = if let Some(path) = &path {
+                if let Some(payload) = payloads.get(path) {
+                    Some(payload)
+                } else if file_set.contains(path.as_str()) {
+                    let payload = pack.read_blk(path)?;
+                    payloads.insert(path.clone(), payload);
+                    payloads.get(path)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut requires: HashSet<String> =
+                string_list(preset, "reqModification").into_iter().collect();
+            let mut triggers: HashSet<String> = HashSet::new();
+            if let Some(payload) = payload {
+                let mut visited = HashSet::new();
+                read_preset_weapons(payload, &mounts, &mut requires, &mut triggers, &mut visited);
+            }
+            let auxiliary = wt_blk::find_block(preset, "tags")
+                .and_then(|tags| bool_field(tags, "aux"))
+                == Some(true);
+            entries.push(FlightModelPreset {
+                name: name.to_string(),
+                auxiliary,
+                triggers: triggers.into_iter().collect(),
+                requires: requires.into_iter().collect(),
+            });
+        }
+        result.insert(unit.to_lowercase(), entries);
+    }
+    Ok(result)
+}
+
+pub fn load_flight_model_presets(
+    game: &GameFiles,
+) -> Result<HashMap<String, Vec<FlightModelPreset>>> {
+    load_flight_model_presets_for(game, None)
 }
 
 #[cfg(test)]

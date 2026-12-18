@@ -17,6 +17,7 @@ use crate::error::{Result, ServerError};
 /// File names inside the game folder.
 pub const CHAR_PACK: &str = "char.vromfs.bin";
 pub const MIS_PACK: &str = "mis.vromfs.bin";
+pub const ACES_PACK: &str = "aces.vromfs.bin";
 
 /// File names inside the char pack.
 pub const NEW_ACCOUNT_TEMPLATE: &str = "config/default_user.blk";

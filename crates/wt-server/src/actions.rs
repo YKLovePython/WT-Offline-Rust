@@ -107,6 +107,7 @@ pub struct CharActions {
     profiles: Arc<PlayerProfiles>,
     cloud: Arc<CloudSettingsStore>,
     data: Arc<GameDataCache>,
+    battle: Option<Arc<crate::battle::BattleState>>,
 }
 
 impl CharActions {
@@ -121,7 +122,13 @@ impl CharActions {
             profiles,
             cloud,
             data,
+            battle: None,
         }
+    }
+
+    pub fn with_battle(mut self, battle: Arc<crate::battle::BattleState>) -> Self {
+        self.battle = Some(battle);
+        self
     }
 
     pub fn dispatch(&self, action: &str, context: &ActionContext<'_>) -> CharAnswer {
@@ -168,6 +175,7 @@ impl CharActions {
             "cln_get_showcases" => self.get_showcases(context),
             "cln_get_users_terse_info" => self.users_terse_info(context),
             "cln_get_price_ex" => self.price_ex(),
+            "cln_wto_finish_battle" => self.finish_battle(context),
             _ => CharAnswer::Data(empty_block("")),
         }
     }
@@ -992,6 +1000,58 @@ impl CharActions {
                 &data.tech_tree,
             )?;
             Ok(CharAnswer::Data(answer))
+        })
+    }
+
+    /// `cln_wto_finish_battle`: settle the reported battle into the player's save and answer
+    /// the updated profile with its new `EULT_SESSION_RESULT` debriefing log.
+    fn finish_battle(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            let Some(payload) = context.payload else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let Some(parsed) = crate::battle::report::parse_battle_report(payload) else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let Some(battle) = &self.battle else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            let battle_data = self.data.battle_data()?;
+            let report = crate::battle::report::without_support_planes_report(
+                &parsed,
+                &battle_data.support_planes,
+            );
+            let Some(session) = battle
+                .sessions
+                .find_for_user(&report.session_id, &account.user_id)
+            else {
+                return Ok(CharAnswer::Error("BAD_PARAMS"));
+            };
+            if session.settled {
+                let profile = self.profiles.profile_of(&account.user_id)?;
+                return Ok(CharAnswer::Data(client_profile(&profile, &account.nick)));
+            }
+            let data = self.data.get()?;
+            let rules = data.rules();
+            let efficiency = crate::research::ResearchEfficiency::new(
+                &data.research_efficiency,
+                &data.tech_tree,
+            );
+            let updated = self.profiles.update(&account.user_id, |profile| {
+                let deps = crate::battle::settlement::BattleSettlementDeps {
+                    research: &rules,
+                    efficiency: &efficiency,
+                    equipment: &data.equipment,
+                    crew: &data.crew_skills,
+                    economy: &battle_data.economy,
+                    streaks: &battle_data.streaks,
+                    items: &data.items,
+                    repair: &data.repair,
+                };
+                crate::battle::settlement::settle_battle(profile, &report, &session, &deps);
+            })?;
+            battle.sessions.mark_settled(&session.session_id);
+            Ok(CharAnswer::Data(client_profile(&updated, &account.nick)))
         })
     }
 

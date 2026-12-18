@@ -6,7 +6,8 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use aes_gcm::aead::{Aead, KeyInit};
@@ -511,9 +512,111 @@ impl SessionControl {
     }
 }
 
+pub(crate) struct MatchingSessionHandle {
+    stream: Mutex<TcpStream>,
+    session_key: Mutex<Option<[u8; 16]>>,
+    user_id: Mutex<Option<String>>,
+    log: bool,
+}
+
+impl MatchingSessionHandle {
+    fn new(stream: TcpStream, log: bool) -> Self {
+        Self {
+            stream: Mutex::new(stream),
+            session_key: Mutex::new(None),
+            user_id: Mutex::new(None),
+            log,
+        }
+    }
+
+    fn set_session_key(&self, key: [u8; 16]) {
+        *self
+            .session_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key);
+    }
+
+    fn set_user_id(&self, user_id: String) {
+        *self
+            .user_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(user_id);
+    }
+
+    fn user_id(&self) -> Option<String> {
+        self.user_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn send(&self, message: &MatchingMessage) -> Result<(), String> {
+        let packet = encode_packet(&encode_message(message))?;
+        let key = *self
+            .session_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bytes = match key {
+            Some(key) => seal_envelope(&key, &packet)?,
+            None => packet,
+        };
+        let mut stream = self
+            .stream
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        stream
+            .write_all(&bytes)
+            .map_err(|error| format!("matching: write failed: {error}"))?;
+        stream
+            .flush()
+            .map_err(|error| format!("matching: write failed: {error}"))
+    }
+
+    fn push_notify(&self, message: &MatchingMessage, summary_name: &str) -> bool {
+        let has_key = self
+            .session_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        if !has_key {
+            return false;
+        }
+        if self.log {
+            println!(
+                "matching: out notify {summary_name} (encrypted)\n{}",
+                message_log_text(message)
+            );
+        }
+        self.send(message).is_ok()
+    }
+}
+
+pub(crate) fn notify_user_sessions(
+    sessions: &Mutex<Vec<Arc<MatchingSessionHandle>>>,
+    user_id: &str,
+    name: &str,
+    data: Value,
+) -> bool {
+    let message = notify_message(name, data);
+    let list: Vec<Arc<MatchingSessionHandle>> = sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let mut sent = false;
+    for session in list {
+        if session.user_id().as_deref() == Some(user_id) && session.push_notify(&message, name) {
+            sent = true;
+        }
+    }
+    sent
+}
+
 pub struct MatchingService {
     accounts: Option<Arc<AccountStore>>,
     data: Option<Arc<crate::game_data::GameDataCache>>,
+    profiles: Option<Arc<crate::profiles::PlayerProfiles>>,
+    battle: Option<Arc<crate::battle::BattleState>>,
+    sessions: Arc<Mutex<Vec<Arc<MatchingSessionHandle>>>>,
 }
 
 impl MatchingService {
@@ -521,7 +624,43 @@ impl MatchingService {
         accounts: Option<Arc<AccountStore>>,
         data: Option<Arc<crate::game_data::GameDataCache>>,
     ) -> Self {
-        Self { accounts, data }
+        Self {
+            accounts,
+            data,
+            profiles: None,
+            battle: None,
+            sessions: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn with_battle(
+        mut self,
+        profiles: Arc<crate::profiles::PlayerProfiles>,
+        battle: Arc<crate::battle::BattleState>,
+    ) -> Self {
+        self.profiles = Some(profiles);
+        self.battle = Some(battle);
+        self
+    }
+
+    fn register_session(&self, handle: Arc<MatchingSessionHandle>) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(handle);
+    }
+
+    fn unregister_session(&self, handle: &Arc<MatchingSessionHandle>) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(index) = sessions
+            .iter()
+            .position(|session| Arc::ptr_eq(session, handle))
+        {
+            sessions.remove(index);
+        }
     }
 
     fn game_modes_for(
@@ -596,8 +735,169 @@ impl MatchingService {
                     Ok(json!({ "modes": definitions }))
                 }
             }
+            "wtmm_static.calc_ranks" => {
+                let modes = self.game_modes_for(control);
+                Ok(crate::battle::requests::calc_ranks_answer(
+                    &request.params,
+                    modes.as_deref(),
+                ))
+            }
+            "match.enqueue" => self.enqueue(request, control),
+            "match.leave_queue" => {
+                if let (Some(battle), Some(user_id)) =
+                    (self.battle.as_ref(), control.authenticated_user_id())
+                {
+                    battle.sessions.cancel_pending_for_user(user_id);
+                }
+                Ok(json!({}))
+            }
+            "match.check_reconnect" => Ok(json!({})),
+            "wto_battle.fact" => self.live_fact(request, control),
             "mrooms.leave_room" => Ok(json!({})),
             _ => Ok(json!({})),
+        }
+    }
+
+    fn enqueue(
+        &self,
+        request: &MatchingRequest,
+        control: &mut SessionControl,
+    ) -> Result<Value, String> {
+        let Some(user_id) = control.authenticated_user_id().map(str::to_string) else {
+            control.note("rejected: matching session is not authenticated");
+            return Ok(json!({ "error": "AUTH_REQ_ERROR" }));
+        };
+        let Some(modes) = self.game_modes_for(control) else {
+            control.note("rejected: unknown game mode");
+            return Ok(json!({ "error": "UNKNOWN_GAME_MODE" }));
+        };
+        let queued = crate::battle::requests::resolve_queued_modes(&request.params, &modes);
+        if queued.is_empty() {
+            control.note("rejected: unknown game mode");
+            return Ok(json!({ "error": "UNKNOWN_GAME_MODE" }));
+        }
+        let Some(entry) = crate::battle::requests::extract_player_entry(&request.params, &user_id)
+        else {
+            control.note("rejected: missing player country in match.enqueue");
+            return Ok(json!({ "error": "BAD_PARAMS" }));
+        };
+        let (Some(profiles), Some(battle), Some(data_cache)) =
+            (&self.profiles, &self.battle, &self.data)
+        else {
+            control.note("rejected: battle services are not configured");
+            return Ok(json!({ "error": "BAD_PARAMS" }));
+        };
+        let profile = profiles
+            .profile_of(&user_id)
+            .map_err(|error| error.to_string())?;
+        let slot_vehicles =
+            crate::profile_rules::crew_vehicles_of_country(&profile, &entry.country);
+        let selected_slot_vehicle = entry.selected_slot.and_then(|slot| {
+            crate::profile_rules::crew_slot_vehicle_of_country(
+                &profile,
+                &entry.country,
+                slot.max(0) as usize,
+            )
+        });
+        let selected_slot = match (entry.selected_slot, selected_slot_vehicle) {
+            (Some(id_in_country), Some(unit_name)) => {
+                Some(crate::battle::matchmaker::BattleCrewSlot {
+                    id_in_country,
+                    unit_name,
+                })
+            }
+            _ => None,
+        };
+        let battle_data = data_cache
+            .battle_data()
+            .map_err(|error| error.to_string())?;
+        let input = crate::battle::matchmaker::EnqueueBattleInput {
+            user_id: &user_id,
+            mode: queued[0],
+            modes: queued.clone(),
+            country: entry.country.clone(),
+            slot_vehicles,
+            selected_slot,
+            banned_missions: entry.banned_missions,
+            disliked_missions: entry.disliked_missions,
+        };
+        let matchmaker = crate::battle::matchmaker::BattleMatchmaker::new(
+            &modes,
+            &battle_data,
+            &battle.sessions,
+        );
+        let load_loadouts = |names: &[String]| {
+            data_cache
+                .aircraft_loadouts_for(names)
+                .map_err(|error| error.to_string())
+        };
+        let launch = match matchmaker.enqueue_with_loader(&input, &load_loadouts) {
+            Ok(launch) => launch,
+            Err(error) => {
+                control.note(format!("rejected: {error}"));
+                return Ok(json!({ "error": error }));
+            }
+        };
+        control.note(format!(
+            "mode={}, mission={}, mrank={}..{}",
+            launch.mode_name, launch.mission_name, launch.min_mrank, launch.max_mrank
+        ));
+        let mut player_vehicles: Vec<String> = Vec::new();
+        if let Some(selected) = &launch.selected_slot {
+            player_vehicles.push(selected.unit_name.clone());
+        } else {
+            player_vehicles.extend(input.slot_vehicles.iter().cloned());
+        }
+        for slot in &launch.extra_battle_slots {
+            player_vehicles.push(slot.unit_name.clone());
+        }
+        let mut seen = std::collections::HashSet::new();
+        player_vehicles.retain(|vehicle| seen.insert(vehicle.clone()));
+        let awards = battle_data.economy.banner_params_json(
+            &player_vehicles,
+            crate::battle::economy::economy_difficulty(queued[0].declaration.difficulty),
+        );
+        let payload = crate::battle::launch_notify::battle_launch_notify(
+            &launch,
+            awards,
+            &battle_data.economy.mission_scores(),
+        )
+        .map_err(|error| error.to_string())?;
+        let session_id = launch.session_id.clone();
+        let sessions = self.sessions.clone();
+        let state = battle.clone();
+        let user_for_thread = user_id.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            if !state.sessions.is_pending(&user_for_thread, &session_id) {
+                return;
+            }
+            state.sessions.clear_pending(&user_for_thread, &session_id);
+            notify_user_sessions(&sessions, &user_for_thread, "mrpc.generic_notify", payload);
+        });
+        Ok(json!({}))
+    }
+
+    fn live_fact(
+        &self,
+        request: &MatchingRequest,
+        control: &mut SessionControl,
+    ) -> Result<Value, String> {
+        let user_id = control.authenticated_user_id().unwrap_or("");
+        let (Some(battle), Some(data_cache)) = (&self.battle, &self.data) else {
+            return Ok(json!({ "streaks": [] }));
+        };
+        match data_cache.battle_data() {
+            Ok(data) => Ok(crate::battle::requests::live_fact(
+                &request.params,
+                user_id,
+                battle,
+                &data,
+            )),
+            Err(error) => {
+                control.note(error.to_string());
+                Ok(json!({ "streaks": [] }))
+            }
         }
     }
 
@@ -654,23 +954,26 @@ impl MatchingService {
 pub struct MatchingSession {
     stream: TcpStream,
     service: Arc<MatchingService>,
+    handle: Arc<MatchingSessionHandle>,
     log: bool,
     packets: PacketReader,
     envelopes: Option<EnvelopeReader>,
-    session_key: Option<[u8; 16]>,
-    user_id: Option<String>,
 }
 
 impl MatchingSession {
-    pub fn new(stream: TcpStream, service: Arc<MatchingService>, log: bool) -> Self {
+    pub(crate) fn new(
+        stream: TcpStream,
+        service: Arc<MatchingService>,
+        handle: Arc<MatchingSessionHandle>,
+        log: bool,
+    ) -> Self {
         Self {
             stream,
             service,
+            handle,
             log,
             packets: PacketReader::new(),
             envelopes: None,
-            session_key: None,
-            user_id: None,
         }
     }
 
@@ -737,14 +1040,14 @@ impl MatchingSession {
             self.record_in(&message, "not a request");
             return Ok(());
         };
-        let mut control = SessionControl::new(self.user_id.clone());
+        let mut control = SessionControl::new(self.handle.user_id());
         let result = self.service.dispatch(&request, &mut control)?;
         if let Some(key) = control.new_session_key {
-            self.session_key = Some(key);
+            self.handle.set_session_key(key);
             self.envelopes = Some(EnvelopeReader::new(key));
         }
         if let Some(user_id) = control.authenticate_user {
-            self.user_id = Some(user_id);
+            self.handle.set_user_id(user_id);
         }
         if self.log {
             let notes = if control.notes.is_empty() {
@@ -772,17 +1075,7 @@ impl MatchingSession {
     }
 
     fn send(&mut self, message: MatchingMessage) -> Result<(), String> {
-        let packet = encode_packet(&encode_message(&message))?;
-        let bytes = match self.session_key {
-            Some(key) => seal_envelope(&key, &packet)?,
-            None => packet,
-        };
-        self.stream
-            .write_all(&bytes)
-            .map_err(|error| format!("matching: write failed: {error}"))?;
-        self.stream
-            .flush()
-            .map_err(|error| format!("matching: write failed: {error}"))
+        self.handle.send(&message)
     }
 }
 
@@ -792,7 +1085,12 @@ pub fn handle_matching(
     service: Arc<MatchingService>,
     log: bool,
 ) -> std::io::Result<()> {
-    MatchingSession::new(stream, service, log).run()
+    let read_stream = stream.try_clone()?;
+    let handle = Arc::new(MatchingSessionHandle::new(stream, log));
+    service.register_session(handle.clone());
+    let result = MatchingSession::new(read_stream, service.clone(), handle.clone(), log).run();
+    service.unregister_session(&handle);
+    result
 }
 
 #[cfg(test)]
@@ -931,6 +1229,102 @@ mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode(sealed_jwt);
         assert!(jwt_decrypts_with(&session_key, &encoded));
         assert!(!jwt_decrypts_with(&[6u8; 16], &encoded));
+    }
+
+    #[test]
+    fn real_pack_enqueue_answers_success_and_rejects_unknown_mode() {
+        let Some(folder) = std::env::var_os("WT_GAME_DIR") else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let game = Arc::new(crate::game::GameFiles::new(Some(folder.into())));
+        let data = Arc::new(crate::game_data::GameDataCache::new(game.clone()));
+        let accounts = Arc::new(AccountStore::load(temp.path()).unwrap());
+        crate::accounts::AccountStore::register(&accounts, "queue-player", "pw", "Player").unwrap();
+        let user_id = accounts.by_login("queue-player").unwrap().user_id;
+        let profiles = Arc::new(crate::profiles::PlayerProfiles::open(
+            temp.path(),
+            game,
+            data.clone(),
+        ));
+        let battle = Arc::new(crate::battle::BattleState::new());
+        let service =
+            MatchingService::new(Some(accounts), Some(data)).with_battle(profiles, battle);
+        let params = |mode: &str| {
+            let mut players = Map::new();
+            players.insert(user_id.clone(), json!({ "country": "usa" }));
+            json!({ "mode": mode, "players": Value::Object(players) })
+        };
+        let mut control = SessionControl::new(Some(user_id.clone()));
+        let unknown =
+            as_request(&request_message(1, "match.enqueue", params("no_such_mode"))).unwrap();
+        assert_eq!(
+            service.dispatch(&unknown, &mut control).unwrap(),
+            json!({ "error": "UNKNOWN_GAME_MODE" })
+        );
+        let mut control = SessionControl::new(None);
+        let unauthenticated =
+            as_request(&request_message(2, "match.enqueue", params("air_arcade"))).unwrap();
+        assert_eq!(
+            service.dispatch(&unauthenticated, &mut control).unwrap(),
+            json!({ "error": "AUTH_REQ_ERROR" })
+        );
+        let mut control = SessionControl::new(Some(user_id.clone()));
+        let request =
+            as_request(&request_message(3, "match.enqueue", params("air_arcade"))).unwrap();
+        let result = service.dispatch(&request, &mut control);
+        if let Err(error) = &result {
+            eprintln!("enqueue error: {error}");
+        }
+        assert_eq!(result.unwrap(), json!({}));
+    }
+
+    #[test]
+    fn notifications_are_pushed_encrypted_to_the_authenticated_session() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let key = [9u8; 16];
+        let handle = Arc::new(MatchingSessionHandle::new(server, false));
+        handle.set_session_key(key);
+        handle.set_user_id("user-1".to_string());
+        let sessions = Mutex::new(vec![handle]);
+        assert!(!notify_user_sessions(
+            &sessions,
+            "other",
+            "mrpc.generic_notify",
+            json!({ "from": "wto_battle" })
+        ));
+        assert!(notify_user_sessions(
+            &sessions,
+            "user-1",
+            "mrpc.generic_notify",
+            json!({ "from": "wto_battle", "func": "launch" })
+        ));
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut header = [0u8; 16];
+        client.read_exact(&mut header).unwrap();
+        let length = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let mut cipher = vec![0u8; length];
+        client.read_exact(&mut cipher).unwrap();
+        let mut envelope = EnvelopeReader::new(key);
+        let plaintexts = envelope
+            .push(&[header.as_slice(), cipher.as_slice()].concat())
+            .unwrap();
+        assert_eq!(plaintexts.len(), 1);
+        let mut packets = PacketReader::new();
+        packets.append(&plaintexts[0]);
+        let packet = packets.next_packet().unwrap().unwrap();
+        let message = decode_message(&packet.payload).unwrap();
+        assert_eq!(message.kind, MESSAGE_KIND_REQUEST);
+        assert_eq!(message.json["type"], NOTIFY_TYPE);
+        assert_eq!(message.json["data"]["name"], "mrpc.generic_notify");
+        assert_eq!(message.json["data"]["data"]["from"], "wto_battle");
+        assert_eq!(message.json["data"]["data"]["func"], "launch");
     }
 
     #[test]

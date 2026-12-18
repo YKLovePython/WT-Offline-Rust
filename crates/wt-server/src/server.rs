@@ -78,6 +78,12 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
     let tls = load_or_create_credentials(&options.data_folder)?;
     let game = Arc::new(GameFiles::new(options.game_folder.clone()));
     let data = Arc::new(crate::game_data::GameDataCache::new(game.clone()));
+    if options.game_folder.is_some() {
+        // Warm static data before accepting requests (as upstream loads its datasets first).
+        let _ = data.get();
+        let _ = data.battle_data();
+        let _ = data.game_modes();
+    }
     let profiles = Arc::new(PlayerProfiles::open(
         &options.data_folder,
         game,
@@ -86,16 +92,15 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
     let cloud = Arc::new(crate::cloud_settings::CloudSettingsStore::new(
         &options.data_folder,
     ));
-    let actions = Arc::new(CharActions::new(
-        accounts.clone(),
-        profiles,
-        cloud,
-        data.clone(),
-    ));
-    let matching = Arc::new(crate::matching::MatchingService::new(
-        Some(accounts.clone()),
-        Some(data),
-    ));
+    let battle = Arc::new(crate::battle::BattleState::new());
+    let actions = Arc::new(
+        CharActions::new(accounts.clone(), profiles.clone(), cloud, data.clone())
+            .with_battle(battle.clone()),
+    );
+    let matching = Arc::new(
+        crate::matching::MatchingService::new(Some(accounts.clone()), Some(data))
+            .with_battle(profiles, battle),
+    );
     let irc = Arc::new(crate::chat::IrcServer::new());
 
     let router = Arc::new(Router::new(vec![
