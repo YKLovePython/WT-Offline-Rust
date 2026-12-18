@@ -21,14 +21,15 @@ pub mod game_copy;
 pub mod gui_pack;
 pub mod gui_patch;
 pub mod main_pack;
+pub mod native;
 pub mod network;
 pub mod pack_edit;
 pub mod shop;
 
 pub use address::{redirect_addresses, rewrite_address, AddressChange};
 pub use build_game_copy::{
-    build_game_copy, inspect_char_pack, inspect_network, read_stock_game_files, GameCopyBuild,
-    GameCopyInputs, StockGameFiles,
+    build_failures, build_game_copy, inspect_char_pack, inspect_network, read_stock_game_files,
+    GameCopyBuild, GameCopyInputs, NetworkHookInput, StockGameFiles,
 };
 pub use bundles::{gift_vehicles, offline_pack_bundle_guids, WPCOST_PATH};
 pub use char_pack::{rebuild_char_pack, CharPackOptions, CharPackResult};
@@ -51,6 +52,11 @@ pub use gui_patch::{
 pub use main_pack::{
     rebuild_main_pack, MainPackResult, ENGINE_SETTINGS_PATH, EXTRA_STORE_BUNDLE_GUIDS,
     GUI_CONFIG_PATH,
+};
+pub use native::{
+    load_native_modules, native_settings_lines, network_hook_settings, resolve_native_modules,
+    NativeFailure, NativeModule, NativeResolution, NativeSite, NativeSiteVariant,
+    NETWORK_HOOK_LIBRARY, NETWORK_HOOK_SETTINGS,
 };
 pub use network::{
     login_overrides, redirect_network_config, NetworkRedirectReport, NETWORK_CONFIG_PATH,

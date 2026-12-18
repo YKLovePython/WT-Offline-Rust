@@ -46,11 +46,16 @@ jobs:
       - name: Build
         run: cargo build --release --package wtools --target ${{ matrix.target }}
 
+      - name: Build network hook (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\wto-net\build.ps1
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "target/${{ matrix.target }}/release/wtools.exe" -DestinationPath "${{ matrix.archive }}"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/wtools.exe", "build/native/wto_ws.dll" -DestinationPath "${{ matrix.archive }}"
 
       - name: Package (Unix)
         if: runner.os != 'Windows'

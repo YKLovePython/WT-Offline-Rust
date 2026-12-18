@@ -26,7 +26,7 @@ pub mod variants;
 
 pub use apply::apply_writes;
 pub use captures::{CaptureSpec, CaptureType, Captures};
-pub use definition::{load_patches, PatchDefinition, PatchEdit, PatchVariant};
+pub use definition::{load_patches, parse_site_spec, PatchDefinition, PatchEdit, PatchVariant};
 pub use error::{Error, ErrorKind, Result};
 pub use fixups::{resolve_payload, FixupSpec};
 pub use locate::{FoundSite, LocateContext, Method, SiteSpec};

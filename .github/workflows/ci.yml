@@ -42,3 +42,8 @@ jobs:
 
       - name: Build release binary
         run: cargo build --workspace --release
+
+      - name: Build network hook (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File native\wto-net\build.ps1

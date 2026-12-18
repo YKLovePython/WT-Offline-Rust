@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use wt_exepatch::PatchPlan;
+use wt_exepatch::{PatchFailure, PatchPlan, PeImage};
 
 use crate::address::AddressChange;
 use crate::bundles::{offline_pack_bundle_guids, WPCOST_PATH};
@@ -16,6 +16,10 @@ use crate::executable::patch_executable;
 use crate::game_copy::{GameCopyFile, CHAR_PACK, EXECUTABLE, GUI_PACK, MAIN_PACK};
 use crate::gui_pack::{rebuild_gui_pack, GuiPackResult};
 use crate::main_pack::rebuild_main_pack;
+use crate::native::{
+    load_native_modules, network_hook_settings, resolve_native_modules, NativeResolution,
+    NETWORK_HOOK_LIBRARY, NETWORK_HOOK_SETTINGS,
+};
 use crate::network::NetworkRedirectReport;
 use crate::pack_edit::read_pack_blk;
 
@@ -37,6 +41,15 @@ pub fn read_stock_game_files(folder: &Path) -> Result<StockGameFiles> {
     })
 }
 
+/// The network hook library and the native module definitions resolved against the stock
+/// executable (`wto_ws.dll` and `wto_ws.cfg` written next to the patched executable).
+pub struct NetworkHookInput<'a> {
+    /// The bytes of `wto_ws.dll` (built from `native/wto-net`).
+    pub library: &'a [u8],
+    /// Folder with `patches/native/*.jsonc` module definitions.
+    pub native_patches: &'a Path,
+}
+
 pub struct GameCopyInputs<'a> {
     pub stock: StockGameFiles,
     pub endpoint: LocalEndpoint,
@@ -50,6 +63,8 @@ pub struct GameCopyInputs<'a> {
     pub placeholder_decals: bool,
     /// Ids of the multi-vehicle packs the local server sells.
     pub multi_vehicle_pack_ids: &'a [String],
+    /// Network hook library and native module definitions; without it the hook files are left out.
+    pub network_hook: Option<NetworkHookInput<'a>>,
 }
 
 pub struct GameCopyBuild {
@@ -62,6 +77,10 @@ pub struct GameCopyBuild {
     pub bundle_guids: usize,
     pub exe_plan: Option<PatchPlan>,
     pub exe_description: Option<String>,
+    /// Native hook modules resolved for the stock executable; `None` without a hook input.
+    pub native: Option<NativeResolution>,
+    /// The `wto_ws.cfg` content written next to the executable.
+    pub hook_settings: Option<String>,
 }
 
 pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
@@ -134,6 +153,32 @@ pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
         None => (None, None),
     };
 
+    let (native, hook_settings) = match inputs.network_hook {
+        Some(hook) => {
+            let modules = load_native_modules(hook.native_patches)?;
+            let image = PeImage::new(&inputs.stock.executable)?;
+            let resolution = resolve_native_modules(&image, &modules)?;
+            let settings = network_hook_settings(
+                &inputs.endpoint,
+                &inputs.stock.executable,
+                &resolution.values,
+            )?;
+            let exe_folder = Path::new(EXECUTABLE)
+                .parent()
+                .unwrap_or_else(|| Path::new(""));
+            files.push(GameCopyFile {
+                path: exe_folder.join(NETWORK_HOOK_LIBRARY),
+                content: hook.library.to_vec(),
+            });
+            files.push(GameCopyFile {
+                path: exe_folder.join(NETWORK_HOOK_SETTINGS),
+                content: settings.as_bytes().to_vec(),
+            });
+            (Some(resolution), Some(settings))
+        }
+        None => (None, None),
+    };
+
     Ok(GameCopyBuild {
         files,
         char_pack,
@@ -142,7 +187,30 @@ pub fn build_game_copy(inputs: GameCopyInputs<'_>) -> Result<GameCopyBuild> {
         bundle_guids: main_pack.bundle_guids,
         exe_plan,
         exe_description,
+        native,
+        hook_settings,
     })
+}
+
+/// All unavailable patches of a build (exe, GUI and native hook modules) in one list, for
+/// `essential::blocking_failures`.
+pub fn build_failures(build: &GameCopyBuild) -> Vec<PatchFailure> {
+    let mut failures = Vec::new();
+    if let Some(plan) = &build.exe_plan {
+        failures.extend(plan.failures.iter().cloned());
+    }
+    if let Some(gui) = &build.gui {
+        failures.extend(gui.failures.iter().cloned());
+    }
+    if let Some(native) = &build.native {
+        failures.extend(
+            native
+                .failures
+                .iter()
+                .map(|failure| failure.to_patch_failure()),
+        );
+    }
+    failures
 }
 
 /// The network redirect report, for callers that only want to inspect the stock pack.

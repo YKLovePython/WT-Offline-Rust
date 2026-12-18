@@ -205,6 +205,14 @@ fn read_definition(directory: &Path) -> Result<PatchDefinition> {
     })
 }
 
+/// Parse a `locate` site specification from a JSON value, for definitions outside the patch
+/// folders (the native network-hook modules use the same locate format).
+pub fn parse_site_spec(value: &serde_json::Value, where_: &str) -> Result<SiteSpec> {
+    let raw: RawSite = serde_json::from_value(value.clone())
+        .map_err(|error| Error::definition(format!("{where_}: {error}")))?;
+    read_site(&raw, where_)
+}
+
 fn read_site(raw: &RawSite, where_: &str) -> Result<SiteSpec> {
     let method = match raw.method.as_str() {
         "signature" => Method::Signature,
