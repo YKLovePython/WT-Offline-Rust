@@ -967,6 +967,338 @@ fn crew_repair_skill(crew_skills: &BlkBlock) -> CrewRepairSkill {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Countries (config/shop.blk top-level blocks)
+// ---------------------------------------------------------------------------------------
+
+pub fn load_shop_countries(game: &GameFiles) -> Result<Vec<String>> {
+    let pack = game.pack(CHAR_PACK)?;
+    let shop = pack.read_blk(SHOP)?;
+    Ok(shop
+        .blocks
+        .iter()
+        .map(|country| country.name.to_string_lossy().into_owned())
+        .collect())
+}
+
+// ---------------------------------------------------------------------------------------
+// Multiplayer missions (config/mislist.blk + mis.vromfs.bin)
+// ---------------------------------------------------------------------------------------
+
+pub const MISSION_LIST_PATH: &str = "config/mislist.blk";
+const MISSION_FOLDER: &str = "gamedata/missions/";
+pub const AIR_HISTORICAL_MISSION_FOLDER: &str = "gamedata/missions/cta/planes/historical/";
+
+#[derive(Debug, Clone, Default)]
+pub struct MissionCategory {
+    pub name: String,
+    pub flags: HashMap<String, bool>,
+    pub missions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AirfieldRankLayout {
+    pub tier: String,
+    pub min_mrank: i32,
+    pub max_mrank: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MissionHeader {
+    pub name: String,
+    pub path: String,
+    pub level: Option<String>,
+    pub mission_type: Option<String>,
+    pub environment: Option<String>,
+    pub weather: Option<String>,
+    pub loc_name: Option<String>,
+    pub postfix: Option<String>,
+    pub country_axis: Option<String>,
+    pub country_allies: Option<String>,
+    pub time_limit: Option<f64>,
+    pub allowed_unit_types: HashMap<String, bool>,
+    pub difficulty_overrides: Vec<String>,
+    pub player_slots_team_a: usize,
+    pub player_slots_team_b: usize,
+    pub mission_params: Vec<wt_blk::BlkParam>,
+    pub difficulty_params: HashMap<String, Vec<wt_blk::BlkParam>>,
+    pub airfield_layouts: Vec<AirfieldRankLayout>,
+    pub airfield_layout_problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MultiplayerMissions {
+    pub categories: Vec<MissionCategory>,
+    pub missions: HashMap<String, MissionHeader>,
+}
+
+fn bool_fields(block: &BlkBlock) -> HashMap<String, bool> {
+    block
+        .params
+        .iter()
+        .filter_map(|param| match &param.value {
+            BlkValue::Bool(value) => Some((param.name.to_string_lossy().into_owned(), *value)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn optional_string(block: Option<&BlkBlock>, name: &str) -> Option<String> {
+    block
+        .and_then(|block| string_field(block, name))
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn scalar_params(block: Option<&BlkBlock>) -> Vec<wt_blk::BlkParam> {
+    block
+        .map(|block| {
+            block
+                .params
+                .iter()
+                .filter(|param| {
+                    matches!(
+                        param.value,
+                        BlkValue::String(_)
+                            | BlkValue::Int(_)
+                            | BlkValue::Real(_)
+                            | BlkValue::Bool(_)
+                    )
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn load_multiplayer_missions(game: &GameFiles) -> Result<MultiplayerMissions> {
+    let char_pack = game.pack(CHAR_PACK)?;
+    let mis_pack = game.pack(crate::game::MIS_PACK)?;
+    let mislist = char_pack.read_blk(MISSION_LIST_PATH)?;
+    let Some(section) = block_at(&mislist, &["skirmish"]) else {
+        return Err(crate::error::ServerError::Message(format!(
+            "{MISSION_LIST_PATH} has no \"skirmish\" block"
+        )));
+    };
+    let categories: Vec<MissionCategory> = section
+        .blocks
+        .iter()
+        .map(|block| MissionCategory {
+            name: block.name.to_string_lossy().into_owned(),
+            flags: bool_fields(block),
+            missions: string_list(block, "m"),
+        })
+        .collect();
+
+    let paths = mis_pack.paths();
+    let known_paths: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut path_by_lower_name: HashMap<String, String> = HashMap::new();
+    let mut repeated: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for path in &paths {
+        if !path.starts_with(MISSION_FOLDER) || !path.ends_with(".blk") {
+            continue;
+        }
+        let Some(start) = path.rfind('/') else {
+            continue;
+        };
+        let name = &path[start + 1..path.len() - ".blk".len()];
+        if path_by_lower_name.contains_key(name) {
+            repeated.insert(name.to_string());
+        }
+        path_by_lower_name.insert(name.to_string(), path.clone());
+    }
+    for name in repeated {
+        path_by_lower_name.remove(&name);
+    }
+
+    let mut missions: HashMap<String, MissionHeader> = HashMap::new();
+    let mut airfield_cache: HashMap<String, (Vec<AirfieldRankLayout>, Option<String>)> =
+        HashMap::new();
+    for category in &categories {
+        for name in &category.missions {
+            if missions.contains_key(name) {
+                continue;
+            }
+            let Some(path) = path_by_lower_name.get(&name.to_lowercase()) else {
+                return Err(crate::error::ServerError::Message(format!(
+                    "mission {name} ({MISSION_LIST_PATH}) has no file in mis.vromfs.bin"
+                )));
+            };
+            let document = mis_pack.read_blk(path)?;
+            let (airfield_layouts, airfield_layout_problem) =
+                if path.starts_with(AIR_HISTORICAL_MISSION_FOLDER) {
+                    read_airfield_layouts(&mis_pack, &document, &known_paths, &mut airfield_cache)
+                } else {
+                    (Vec::new(), None)
+                };
+            let header = read_mission_header(
+                name,
+                path,
+                &document,
+                airfield_layouts,
+                airfield_layout_problem,
+            );
+            missions.insert(name.clone(), header);
+        }
+    }
+    Ok(MultiplayerMissions {
+        categories,
+        missions,
+    })
+}
+
+fn read_mission_header(
+    name: &str,
+    path: &str,
+    document: &BlkBlock,
+    airfield_layouts: Vec<AirfieldRankLayout>,
+    airfield_layout_problem: Option<String>,
+) -> MissionHeader {
+    let settings = block_at(document, &["mission_settings"]);
+    let mission = block_at(document, &["mission_settings", "mission"]);
+    let sub_blocks = mission
+        .map(|mission| {
+            mission
+                .blocks
+                .iter()
+                .filter(|block| block.name == "mission")
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let difficulty_overrides: Vec<String> = sub_blocks
+        .iter()
+        .filter_map(|block| string_field(block, "difficulty").map(str::to_string))
+        .collect();
+    let mut difficulty_params = HashMap::new();
+    for block in &sub_blocks {
+        if let Some(difficulty) = string_field(block, "difficulty") {
+            difficulty_params.insert(difficulty.to_string(), scalar_params(Some(block)));
+        }
+    }
+    let slots = |name: &str| {
+        block_at(settings.unwrap_or(document), &[name])
+            .map(|block| string_list(block, "wing").len())
+            .unwrap_or(0)
+    };
+    MissionHeader {
+        name: name.to_string(),
+        path: path.to_string(),
+        level: optional_string(mission, "level"),
+        mission_type: optional_string(mission, "type"),
+        environment: optional_string(mission, "environment"),
+        weather: optional_string(mission, "weather"),
+        loc_name: optional_string(mission, "locName"),
+        postfix: optional_string(mission, "postfix"),
+        country_axis: optional_string(mission, "country_axis"),
+        country_allies: optional_string(mission, "country_allies"),
+        time_limit: mission.and_then(|mission| real_field(mission, "timeLimit")),
+        allowed_unit_types: block_at(
+            document,
+            &["mission_settings", "mission", "allowedUnitTypes"],
+        )
+        .map(bool_fields)
+        .unwrap_or_default(),
+        difficulty_overrides,
+        player_slots_team_a: slots("player"),
+        player_slots_team_b: slots("player_teamB"),
+        mission_params: scalar_params(mission),
+        difficulty_params,
+        airfield_layouts,
+        airfield_layout_problem,
+    }
+}
+
+fn read_airfield_layouts(
+    mis_pack: &crate::game::GamePack,
+    mission: &BlkBlock,
+    known_paths: &std::collections::HashSet<&str>,
+    cache: &mut HashMap<String, (Vec<AirfieldRankLayout>, Option<String>)>,
+) -> (Vec<AirfieldRankLayout>, Option<String>) {
+    let mut layouts = Vec::new();
+    let Some(imports) = block_at(mission, &["imports"]) else {
+        return (layouts, None);
+    };
+    for entry in &imports.blocks {
+        let Some(path) = string_field(entry, "file").map(str::to_lowercase) else {
+            continue;
+        };
+        if !path.ends_with("/airfields_part.blk") {
+            continue;
+        }
+        let part = match cache.get(&path) {
+            Some(part) => part.clone(),
+            None => {
+                let part = read_airfield_part(mis_pack, &path, known_paths);
+                cache.insert(path.clone(), part.clone());
+                part
+            }
+        };
+        if part.1.is_some() {
+            return part;
+        }
+        layouts.extend(part.0);
+    }
+    (layouts, None)
+}
+
+fn read_airfield_part(
+    mis_pack: &crate::game::GamePack,
+    path: &str,
+    known_paths: &std::collections::HashSet<&str>,
+) -> (Vec<AirfieldRankLayout>, Option<String>) {
+    if !known_paths.contains(path) {
+        return (Vec::new(), Some(format!("missing {path}")));
+    }
+    let Ok(part) = mis_pack.read_blk(path) else {
+        return (Vec::new(), Some(format!("unreadable {path}")));
+    };
+    let mut layouts = Vec::new();
+    let Some(imports) = block_at(&part, &["imports"]) else {
+        return (layouts, None);
+    };
+    for layout in &imports.blocks {
+        let Some(file) = string_field(layout, "file").map(str::to_lowercase) else {
+            continue;
+        };
+        let Some(tier) = airfield_tier(&file) else {
+            continue;
+        };
+        if !known_paths.contains(file.as_str()) {
+            return (Vec::new(), Some(format!("missing {file}")));
+        }
+        let range = wt_blk::find_param(layout, "rankRange").map(|param| &param.value);
+        let Some(BlkValue::IPoint2([min, max])) = range else {
+            return (
+                Vec::new(),
+                Some(format!("invalid rankRange for {file} in {path}")),
+            );
+        };
+        if *min < 0 || max < min {
+            return (
+                Vec::new(),
+                Some(format!("invalid rankRange for {file} in {path}")),
+            );
+        }
+        layouts.push(AirfieldRankLayout {
+            tier: tier.to_string(),
+            min_mrank: *min,
+            max_mrank: *max,
+        });
+    }
+    (layouts, None)
+}
+
+/// `/template_airfields_(low|mid|high|top)_ranks.blk` -> the tier word.
+fn airfield_tier(file: &str) -> Option<&str> {
+    let marker = "/template_airfields_";
+    let index = file.rfind(marker)?;
+    let rest = &file[index + marker.len()..];
+    let tier = rest.strip_suffix("_ranks.blk")?;
+    ["low", "mid", "high", "top"]
+        .contains(&tier)
+        .then_some(tier)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -513,11 +513,29 @@ impl SessionControl {
 
 pub struct MatchingService {
     accounts: Option<Arc<AccountStore>>,
+    data: Option<Arc<crate::game_data::GameDataCache>>,
 }
 
 impl MatchingService {
-    pub fn new(accounts: Option<Arc<AccountStore>>) -> Self {
-        Self { accounts }
+    pub fn new(
+        accounts: Option<Arc<AccountStore>>,
+        data: Option<Arc<crate::game_data::GameDataCache>>,
+    ) -> Self {
+        Self { accounts, data }
+    }
+
+    fn game_modes_for(
+        &self,
+        control: &mut SessionControl,
+    ) -> Option<Arc<crate::game_modes::GameModes>> {
+        let data = self.data.as_ref()?;
+        match data.game_modes() {
+            Ok(modes) => Some(modes),
+            Err(error) => {
+                control.note(error.to_string());
+                None
+            }
+        }
     }
 
     /// Answer one request. Unknown names answer success with empty data, so the client
@@ -540,6 +558,44 @@ impl MatchingService {
                     "hasMenuChatMPlobby": true,
                 }
             })),
+            "wtmm_static.fetch_game_modes_digest" => {
+                let ids = self
+                    .game_modes_for(control)
+                    .map(|modes| modes.ids())
+                    .unwrap_or_default();
+                Ok(json!({ "modes": ids }))
+            }
+            "match.fetch_game_modes_info" => {
+                let ids: Vec<u32> = request
+                    .params
+                    .get("byId")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_u64().map(|id| id as u32))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let as_string =
+                    request.params.get("asString").and_then(Value::as_bool) != Some(false);
+                let definitions = self
+                    .game_modes_for(control)
+                    .map(|modes| modes.definitions(&ids))
+                    .unwrap_or_default();
+                control.note(format!(
+                    "{} of {} requested modes",
+                    definitions.len(),
+                    ids.len()
+                ));
+                if as_string {
+                    Ok(json!({
+                        "modes_str": serde_json::to_string(&definitions).unwrap_or_else(|_| "[]".to_string())
+                    }))
+                } else {
+                    Ok(json!({ "modes": definitions }))
+                }
+            }
             "mrooms.leave_room" => Ok(json!({})),
             _ => Ok(json!({})),
         }
@@ -883,7 +939,7 @@ mod tests {
         let accounts = Arc::new(AccountStore::load(folder.path()).unwrap());
         crate::accounts::AccountStore::register(&accounts, "player", "pw", "Player").unwrap();
         let user_id = accounts.by_login("player").unwrap().user_id;
-        let service = MatchingService::new(Some(accounts));
+        let service = MatchingService::new(Some(accounts), None);
         let mut control = SessionControl::new(None);
         let request = as_request(&request_message(
             1,

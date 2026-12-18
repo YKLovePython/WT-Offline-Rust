@@ -16,6 +16,7 @@ use crate::error::{Result, ServerError};
 
 /// File names inside the game folder.
 pub const CHAR_PACK: &str = "char.vromfs.bin";
+pub const MIS_PACK: &str = "mis.vromfs.bin";
 
 /// File names inside the char pack.
 pub const NEW_ACCOUNT_TEMPLATE: &str = "config/default_user.blk";
@@ -61,6 +62,15 @@ impl GamePack {
     pub fn read_bytes(&self, path: &str) -> Result<&[u8]> {
         get_file(&self.archive, path)
             .map_err(|error| ServerError::Message(format!("the data pack: {error}")))
+    }
+
+    /// Every file path in the pack.
+    pub fn paths(&self) -> Vec<String> {
+        self.archive.files.keys().cloned().collect()
+    }
+
+    pub fn has_file(&self, path: &str) -> bool {
+        self.archive.files.contains_key(path)
     }
 
     /// A BLK document of the pack, with the pack's shared names and dictionary.

@@ -5,14 +5,15 @@ use std::sync::{Arc, Mutex};
 
 use crate::crew::CrewSkillCatalogue;
 use crate::datasets::{
-    load_crew_skills, load_crew_slot_prices, load_era_requirements, load_research_efficiency,
-    load_research_points_per_golden_eagle, load_unlock_prices, load_vehicle_catalogue,
-    load_vehicle_equipment, load_vehicle_repair, load_vehicle_unlocks, CrewSlotPrice,
-    EraRequirements, ResearchEfficiencyData, UnlockDefinition,
+    load_crew_skills, load_crew_slot_prices, load_era_requirements, load_multiplayer_missions,
+    load_research_efficiency, load_research_points_per_golden_eagle, load_shop_countries,
+    load_unlock_prices, load_vehicle_catalogue, load_vehicle_equipment, load_vehicle_repair,
+    load_vehicle_unlocks, CrewSlotPrice, EraRequirements, ResearchEfficiencyData, UnlockDefinition,
 };
 use crate::decor::{load_decor_catalogue, DecorShop};
 use crate::error::Result;
 use crate::game::GameFiles;
+use crate::game_modes::GameModes;
 use crate::items::{load_item_definitions, ItemCatalogue, MAX_PIECES_PER_PURCHASE};
 use crate::modifications::EquipmentCatalogue;
 use crate::repair::RepairRules;
@@ -79,6 +80,7 @@ impl GameData {
 pub struct GameDataCache {
     game: Arc<GameFiles>,
     loaded: Mutex<Option<Arc<GameData>>>,
+    game_modes: Mutex<Option<Arc<GameModes>>>,
 }
 
 impl GameDataCache {
@@ -86,6 +88,7 @@ impl GameDataCache {
         Self {
             game,
             loaded: Mutex::new(None),
+            game_modes: Mutex::new(None),
         }
     }
 
@@ -100,5 +103,22 @@ impl GameDataCache {
         let data = Arc::new(GameData::load(&self.game)?);
         *loaded = Some(data.clone());
         Ok(data)
+    }
+
+    /// The game modes are loaded separately, on the first matching request: they read every
+    /// multiplayer mission file of `mis.vromfs.bin`, which the char service does not need.
+    pub fn game_modes(&self) -> Result<Arc<GameModes>> {
+        let mut loaded = self
+            .game_modes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(modes) = loaded.as_ref() {
+            return Ok(modes.clone());
+        }
+        let missions = load_multiplayer_missions(&self.game)?;
+        let countries = load_shop_countries(&self.game)?;
+        let modes = Arc::new(GameModes::new(&missions, countries, 17, &mut |_line| {}));
+        *loaded = Some(modes.clone());
+        Ok(modes)
     }
 }

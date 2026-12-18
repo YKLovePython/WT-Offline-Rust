@@ -86,10 +86,16 @@ pub fn start_server(options: ServerOptions) -> Result<RunningServer> {
     let cloud = Arc::new(crate::cloud_settings::CloudSettingsStore::new(
         &options.data_folder,
     ));
-    let actions = Arc::new(CharActions::new(accounts.clone(), profiles, cloud, data));
-    let matching = Arc::new(crate::matching::MatchingService::new(Some(
+    let actions = Arc::new(CharActions::new(
         accounts.clone(),
-    )));
+        profiles,
+        cloud,
+        data.clone(),
+    ));
+    let matching = Arc::new(crate::matching::MatchingService::new(
+        Some(accounts.clone()),
+        Some(data),
+    ));
 
     let router = Arc::new(Router::new(vec![
         Arc::new(WebUiService),

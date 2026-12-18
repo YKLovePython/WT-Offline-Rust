@@ -15,6 +15,7 @@ pub mod decor;
 pub mod error;
 pub mod game;
 pub mod game_data;
+pub mod game_modes;
 pub mod http;
 pub mod items;
 pub mod login;
