@@ -29,8 +29,11 @@
 - `wt-server`: reads the new-account template, tech-tree branches and reserve vehicles from
   the player's `char.vromfs.bin`; creates each player's profile with starting balances and
   saves it as a binary BLK; handles initial metadata, profile loading, client preference
-  updates, EULA acceptance and first-choice unlock/crew assignments. Other char actions still
-  receive an empty BLK until their rules are ported.
+  updates, EULA acceptance and first-choice unlock/crew assignments. Cloud settings
+  (`cln_get_meta_blk`, `cln_get_general_blk`, `cln_set_general_blk`, `cln_bulk_set_gblk`)
+  are stored per player under `saves/<userId>/cloud-settings/`, with zstd/zlib/gzip
+  decompression and PBBD batch uploads. Other char actions still receive an empty BLK until
+  their rules are ported.
 - Synthetic PE tests for locating, captures, fixups and verified writes, plus opt-in
   real-data tests that rewrite the stock `char` and `aces` packs. Server tests cover the
   HTTP parser, account store, sign-in, registration checks and a full TLS request.

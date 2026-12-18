@@ -8,6 +8,7 @@
 pub mod accounts;
 pub mod actions;
 pub mod char;
+pub mod cloud_settings;
 pub mod error;
 pub mod game;
 pub mod http;
@@ -31,6 +32,10 @@ pub use accounts::{
 };
 pub use actions::{decode_payload, ActionContext, CharActions, CharAnswer};
 pub use char::CharService;
+pub use cloud_settings::{
+    build_container_blk, compute_content_hash, is_pbbd_stream, parse_pbbd_bulk_uploads,
+    unpack_cloud_blk, CloudSettingsStore, GblkUpload,
+};
 pub use error::{Result, ServerError};
 pub use game::{GameFiles, GamePack, CHAR_PACK};
 pub use http::{Request, Response};

@@ -182,6 +182,102 @@ fn the_same_port_answers_tls() {
     assert_eq!(health["app"], "wtools-server");
 }
 
+#[test]
+fn cloud_settings_actions_round_trip() {
+    let (_folder, server) = server();
+    let addr = server.local_addr();
+
+    let registration = r#"{"login":"cloud-player","password":"secret","nick":"Cloud"}"#;
+    let (_, body) = split(&http(
+        addr,
+        &format!(
+            "POST /_wto/register HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{registration}",
+            registration.len()
+        ),
+    ));
+    let registered: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let user_id = registered["userId"].as_str().unwrap().to_string();
+
+    let action = |name: &str, extra_headers: &str, body: &[u8]| {
+        let mut request = format!(
+            "POST /char-lw-01.warthunder.com/char HTTP/1.1\r\nHost: {addr}\r\nAction: {name}\r\nUidhint: {user_id}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        request.extend_from_slice(body);
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(&request).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        split(&response)
+    };
+
+    let (head, body) = action("cln_get_initial_meta", "", &[]);
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    assert_eq!(body.first(), Some(&b'i'));
+    let meta = wt_blk::decode_blk(&body[1..], None).unwrap();
+    let general = wt_blk::find_block(&meta, "generalBlkMeta").unwrap();
+    assert!(wt_blk::find_block(general, "__schema").is_some());
+
+    let (head, body) = action(
+        "cln_get_general_blk",
+        "blkType: GBT_GENERAL_SETTINGS\r\n",
+        &[],
+    );
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    let container = wt_blk::decode_blk(&body, None).unwrap();
+    assert_eq!(
+        wt_server::profile::int_field(&container, "version"),
+        Some(1)
+    );
+    let content = wt_blk::find_block(&container, "content").unwrap();
+    let settings =
+        wt_blk::find_block(wt_blk::find_block(content, "profile").unwrap(), "settings").unwrap();
+    assert_eq!(
+        wt_server::profile::int_field(settings, "hudShowFuel"),
+        Some(2)
+    );
+
+    let mut new_content = wt_blk::empty_block("content");
+    wt_server::profile::set_string(&mut new_content, "key", "value");
+    let uploaded = wt_server::build_container_blk(5, &new_content);
+    let mut marked = vec![b'i'];
+    marked.extend_from_slice(&wt_blk::encode_blk(&uploaded).unwrap());
+    let (_, body) = action(
+        "cln_set_general_blk",
+        "type: GBT_GENERAL_STORAGE\r\nversion: 1\r\n",
+        &marked,
+    );
+    assert_eq!(body, b"!OK");
+
+    let (_, body) = action(
+        "cln_get_general_blk",
+        "blkType: GBT_GENERAL_STORAGE\r\n",
+        &[],
+    );
+    let container = wt_blk::decode_blk(&body, None).unwrap();
+    assert_eq!(
+        wt_server::profile::int_field(&container, "version"),
+        Some(5)
+    );
+    let content = wt_blk::find_block(&container, "content").unwrap();
+    assert_eq!(
+        wt_server::profile::string_field(content, "key"),
+        Some("value")
+    );
+
+    let (_, body) = action("cln_get_meta_blk", "", &[]);
+    let meta = wt_blk::decode_blk(&body, None).unwrap();
+    let storage = wt_blk::find_block(&meta, "GBT_GENERAL_STORAGE").unwrap();
+    assert_eq!(wt_server::profile::int_field(storage, "version"), Some(5));
+
+    let (_, body) = action("cln_bulk_set_gblk", "", b"not-pbbd");
+    assert_eq!(body, b"!ERROR:BAD_PARAM");
+}
+
 fn tls_connect(
     addr: std::net::SocketAddr,
 ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {

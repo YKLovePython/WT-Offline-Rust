@@ -114,7 +114,7 @@ impl SaveStore {
     }
 }
 
-fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
     let temporary = path.with_extension("tmp");
     fs::write(&temporary, content)?;
     if fs::rename(&temporary, path).is_err() {

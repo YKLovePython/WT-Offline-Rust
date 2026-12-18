@@ -35,8 +35,10 @@ Port the protocol-independent parts of `apps/server` first:
 - [x] read the new-account profile template and reserve vehicles from the player's char pack
 - [x] per-account binary BLK profile saves with atomic writes
 - [x] initial metadata, profile loading, client preference updates, EULA and first-choice actions
-- [ ] char actions for research, economy, crews, items and cloud settings
-- [ ] matching protocol, chat (IRC), battles and the web store pages
+- [x] cloud settings sync (`cln_get_meta_blk`, `cln_get_general_blk`, `cln_set_general_blk`,
+      `cln_bulk_set_gblk`, PBBD batch streams)
+- [ ] char actions for research, economy, crews, items and the store
+- [ ] matching protocol, chat (IRC), battles and battle settlement
 
 Then the rules layer (research, economy, crews, items, squadrons, battles), module by
 module, behind the same interfaces.

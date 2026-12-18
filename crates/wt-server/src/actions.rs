@@ -12,6 +12,11 @@ use serde_json::Value;
 use wt_blk::{decode_blk, empty_block, encode_blk, find_block, BlkBlock, BlkValue};
 
 use crate::accounts::AccountStore;
+use crate::cloud_settings::{
+    build_container_blk, compute_content_hash, is_pbbd_stream, is_supported_general_blk_type,
+    normalize_container_blk, parse_pbbd_bulk_uploads, unpack_cloud_blk, CloudSettingsStore,
+    GblkUpload,
+};
 use crate::http::{Request, Response};
 use crate::profile::{
     add_unlock, assign_crew_slots, bool_field, can_assign_crew_slots, client_profile, int_field,
@@ -95,32 +100,50 @@ impl ActionContext<'_> {
 pub struct CharActions {
     accounts: Arc<AccountStore>,
     profiles: Arc<PlayerProfiles>,
+    cloud: Arc<CloudSettingsStore>,
 }
 
 impl CharActions {
-    pub fn new(accounts: Arc<AccountStore>, profiles: Arc<PlayerProfiles>) -> Self {
-        Self { accounts, profiles }
+    pub fn new(
+        accounts: Arc<AccountStore>,
+        profiles: Arc<PlayerProfiles>,
+        cloud: Arc<CloudSettingsStore>,
+    ) -> Self {
+        Self {
+            accounts,
+            profiles,
+            cloud,
+        }
     }
 
     pub fn dispatch(&self, action: &str, context: &ActionContext<'_>) -> CharAnswer {
         match action {
-            "cln_get_initial_meta" => self.initial_meta(),
+            "cln_get_initial_meta" => self.initial_meta(context),
             "cln_upd_entitlements_full" | "cln_legacy_get_userdata" => self.profile_answer(context),
             "cln_update" => self.client_update(context),
             "cln_accept_eula" => self.accept_eula(context),
             "cln_set_starting_info" => self.set_starting_info(context),
+            "cln_get_meta_blk" => self.get_meta_blk(context),
+            "cln_get_general_blk" => self.get_general_blk(context),
+            "cln_set_general_blk" => self.set_general_blk(context),
+            "cln_bulk_set_gblk" => self.bulk_set_gblk(context),
             _ => CharAnswer::Data(empty_block("")),
         }
     }
 
     /// Server-side metadata the client reads while loading the save. There are no server-side
-    /// binary files to fetch, so `binaryDataMetainfo` is empty.
-    fn initial_meta(&self) -> CharAnswer {
+    /// binary files to fetch, so `binaryDataMetainfo` is empty; `generalBlkMeta` carries the
+    /// cloud-settings schema and saved versions.
+    fn initial_meta(&self, context: &ActionContext<'_>) -> CharAnswer {
         let mut meta = empty_block("");
         set_string(&mut meta, "machineId", "wto_local_machine");
         set_string(&mut meta, "bestCompression", "zstd");
         meta.blocks.push(empty_block("binaryDataMetainfo"));
-        meta.blocks.push(empty_block("generalBlkMeta"));
+        let user_id = context.user_id().filter(|id| {
+            self.accounts.by_user_id(id).is_some() && crate::cloud_settings::is_valid_user_id(id)
+        });
+        meta.blocks
+            .push(self.cloud.build_meta_blk(user_id, Some("generalBlkMeta")));
         CharAnswer::Data(meta)
     }
 
@@ -259,6 +282,85 @@ impl CharActions {
         })
     }
 
+    /// `cln_get_meta_blk`: the cloud settings schema and saved versions, as a bare BLK.
+    fn get_meta_blk(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            Ok(CharAnswer::RawBlk(
+                self.cloud.build_meta_blk(Some(&account.user_id), None),
+            ))
+        })
+    }
+
+    /// `cln_get_general_blk`: one saved `ContainerBlk` (or an empty version-1 container).
+    fn get_general_blk(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            let Some(blk_type) = header_or_payload_string(context, "blkType") else {
+                return Ok(CharAnswer::Error("BAD_PARAM"));
+            };
+            if !is_supported_general_blk_type(&blk_type) {
+                return Ok(CharAnswer::Error("BAD_PARAM"));
+            }
+            let stored = self
+                .cloud
+                .load_container(&account.user_id, &blk_type)
+                .unwrap_or_else(|| build_container_blk(1, &empty_block("content")));
+            Ok(CharAnswer::RawBlk(stored))
+        })
+    }
+
+    /// `cln_set_general_blk`: store one uploaded `ContainerBlk`.
+    fn set_general_blk(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            let blk_type = header_or_payload_string(context, "type")
+                .or_else(|| header_or_payload_string(context, "blkType"));
+            let Some(blk_type) = blk_type else {
+                return Ok(CharAnswer::Error("BAD_PARAM"));
+            };
+            if !is_supported_general_blk_type(&blk_type) {
+                return Ok(CharAnswer::Error("BAD_PARAM"));
+            }
+
+            let header_version = header_or_payload_int(context, "version")
+                .filter(|version| *version > 0)
+                .unwrap_or(1) as i32;
+            let raw_body = &context.request.body;
+            let decoded = unpack_cloud_blk(raw_body, context.request.header("compr"))
+                .or_else(|| context.payload.cloned());
+            let Some(decoded) = decoded else {
+                return Ok(CharAnswer::Error("BAD_PARAM"));
+            };
+            let normalized = normalize_container_blk(&decoded, header_version);
+            let content_hash = header_or_payload_string(context, "contentHash")
+                .unwrap_or_else(|| compute_content_hash(&normalized.content));
+            let upload = GblkUpload {
+                blk_type,
+                version: normalized.version,
+                content_hash,
+                container: normalized.container,
+            };
+            if self.cloud.save_upload(&account.user_id, &upload) {
+                Ok(CharAnswer::Done)
+            } else {
+                Ok(CharAnswer::Error("BAD_PARAM"))
+            }
+        })
+    }
+
+    /// `cln_bulk_set_gblk`: store every `store_gblk` item of a PBBD batch stream.
+    fn bulk_set_gblk(&self, context: &ActionContext<'_>) -> CharAnswer {
+        self.with_account(context, |account| {
+            let raw_body = &context.request.body;
+            if raw_body.is_empty() || !is_pbbd_stream(raw_body) {
+                return Ok(CharAnswer::Error("BAD_PARAM"));
+            }
+            let uploads = parse_pbbd_bulk_uploads(raw_body);
+            if !uploads.is_empty() {
+                self.cloud.save_bulk_uploads(&account.user_id, &uploads);
+            }
+            Ok(CharAnswer::Done)
+        })
+    }
+
     fn with_account(
         &self,
         context: &ActionContext<'_>,
@@ -278,6 +380,33 @@ impl CharActions {
             }
         }
     }
+}
+
+fn header_or_payload_string(context: &ActionContext<'_>, name: &str) -> Option<String> {
+    let from_payload = context
+        .payload
+        .and_then(|payload| string_field(payload, name))
+        .filter(|value| !value.is_empty());
+    match from_payload {
+        Some(value) => Some(value.to_string()),
+        None => context
+            .request
+            .header(name)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+    }
+}
+
+fn header_or_payload_int(context: &ActionContext<'_>, name: &str) -> Option<i64> {
+    if let Some(value) = context.payload.and_then(|payload| int_field(payload, name)) {
+        return Some(value);
+    }
+    let text = context.request.header(name)?.trim();
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()
 }
 
 /// The crew slot list of a request body:

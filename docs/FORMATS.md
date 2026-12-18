@@ -182,6 +182,8 @@ payload 的 XOR 混淆：前 16 字节与固定 4 个 32 位字的拼接异或�
 | `accounts.json` | `formatVersion`、`nextUserId`、`accounts[]`；每个账号有 `login`、`userId`、`nick`、`passwordHash`、`created` |
 | `saves/<userId>/save.json` | 存档格式版本和创建/更新时间 |
 | `saves/<userId>/profile.blk` | 玩家档案，二进制 BLK；首次创建时基于游戏包的 `config/default_user.blk` |
+| `saves/<userId>/cloud-settings/<blkType>.blk` | 云设置容器（`container{ version:i content{...} }`），类型为 `GBT_GENERAL_STORAGE`、`GBT_GENERAL_SETTINGS`、`GBT_GENERAL_MACHINE_SETTINGS` |
+| `saves/<userId>/cloud-settings/meta.json` | 每个云设置块保存的版本号、内容 MD5 和更新时间 |
 | `tls/server.crt`、`tls/server.key` | 首次启动生成的 ECDSA P-256 自签名证书（PEM），只给游戏看 |
 
 `passwordHash` 是 `scrypt$<16 字节 salt 的 hex>$<32 字节 hash 的 hex>`，参数 N=2^14、r=8、p=1。
@@ -197,6 +199,13 @@ char 服务的应答以 `i`（不压缩）开头，后面是二进制 BLK；未�
 `cln_legacy_get_userdata`、`cln_update`、`cln_accept_eula` 和 `cln_set_starting_info`。
 新档案从游戏自己的 `config/default_user.blk` 开始，再加入免费预备载具、开放的一级科技树、
 新账号余额和首次教学进度；静态数据不会被打包进仓库。
+
+云设置的四个动作（`cln_get_meta_blk`、`cln_get_general_blk`、`cln_set_general_blk`、
+`cln_bulk_set_gblk`）直接使用裸二进制 BLK（没有 `i` 标记）。上传体可以是带标记的 BLK（`i`、
+`Z`=zstd、`z`=zlib、gzip），也可以由 `compr` 头声明 `zstd`/`zlib`/`gzip`。批量上传是 PBBD
+流：8 字节头为 `PBBD` 魔数（小端 `0x44424250`）、版本 `u16=1`、块数 `u16`；每块是
+`长度 u32 + 标记 u8 + 数据`，标记与 char 压缩标记相同；`desc:store_gblk` 块的下一块是容器，
+`desc:bigquery` / `desc:logout` 各占两块（无负载）。
 
 ## 安全边界
 
